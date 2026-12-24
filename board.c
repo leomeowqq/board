@@ -1492,6 +1492,12 @@ edit_key(xkb_keysym_t sym, xkb_keysym_t latin, unsigned m, uint32_t key)
 		edit_id = 0;
 		return false;
 	}
+	/* Ctrl+arrow in a box: the label is done, the next box comes at once */
+	if ((m & CTRL) && isshape(e->kind) &&
+	    (sym == XKB_KEY_Left || sym == XKB_KEY_Right || sym == XKB_KEY_Up || sym == XKB_KEY_Down)) {
+		end_edit();
+		return false;
+	}
 	len = strlen(e->text);
 	if (caret > len)
 		caret = len;
