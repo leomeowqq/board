@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Board
+GenericName=Whiteboard
+Comment=Draw, explain, make flowcharts
+Exec=board %f
+Terminal=false
+Categories=Graphics;Office;
+Keywords=whiteboard;draw;flowchart;diagram;sketch;

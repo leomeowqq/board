@@ -1,0 +1,29 @@
+board 2
+text title "How this NixOS config is put together" at 40,40 font 32
+rect flake "flake.nix" at 40,440 size 160x80
+rect config "configuration.nix" at 280,440 size 180x80
+rect system "system/\n14 modules" at 560,280 size 160x80 ink 6 fill 6
+rect home "home/\nhome-manager" at 560,600 size 160x80 ink 4 fill 4
+rect stylix "stylix.nix" at 840,200 size 180x80 ink 6
+rect packages "packages.nix" at 840,360 size 180x80 ink 6
+rect links "dotfiles.nix" at 840,520 size 180x80 ink 4
+rect ui "desktop-ui.nix" at 840,680 size 180x80 ink 4
+rect look "look.toml" at 840,40 size 180x80 ink 3 fill 3
+ellipse menu "Theme menu\nMod+Alt+Space" at 1180,30 size 220x100 ink 3
+rect themed "kitty, GTK, Qt,\ntmux, nvim" at 1200,200 size 180x80
+rect own "board, notibar, osd" at 1200,360 size 180x80
+rect desktop "niri, waybar,\ndunst" at 1200,520 size 180x80
+rect walker "walker,\nboard colours" at 1200,680 size 180x80
+arrow flake -> config
+arrow config -> system elbow ink 6
+arrow config -> home elbow ink 4
+arrow system -> stylix elbow ink 6
+arrow system -> packages elbow ink 6
+arrow home -> links elbow ink 4
+arrow home -> ui elbow ink 4
+arrow menu -> look "theme.sh" ink 3
+arrow look -> stylix "theme" ink 3
+arrow stylix -> themed "colours"
+arrow packages -> own "builds"
+arrow links -> desktop "links"
+arrow ui -> walker "writes"

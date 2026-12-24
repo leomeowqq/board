@@ -1,0 +1,6 @@
+board
+config.h
+xdg-shell-client-protocol.h
+xdg-shell-protocol.c
+xdg-activation-client-protocol.h
+xdg-activation-protocol.c
