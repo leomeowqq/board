@@ -11,9 +11,9 @@
  * that window up. Files that are not boards are refused, never replaced.
  *
  * Every change is written to the file at once. The file is plain text,
- * one element per line (see README), and is read again when another
- * program changes it. Colours come from ~/.config/board/colors and are
- * read again on SIGUSR1. Keys and everything else: config.h.
+ * one element per line (see README). Colours come from
+ * ~/.config/board/colors and are read again on SIGUSR1. Keys and
+ * everything else: config.h.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -29,7 +29,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
@@ -1305,55 +1304,31 @@ loadstring(const char *s, char *err, size_t errlen)
 	return true;
 }
 
-/* what the file held when we last read or wrote it; NULL: no file */
-static char *disk;
-static bool unsaved;     /* the last change is not in the file */
-static bool filechanged; /* someone wrote it, look when the hands are free */
-
-static bool
-samefile(const struct stat *a, const struct stat *b)
-{
-	return a->st_ino == b->st_ino && a->st_dev == b->st_dev && a->st_size == b->st_size &&
-	       a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec;
-}
-
 /* into a temporary file, then over the old one: never half a board */
-static void
+static bool
 writefile(const char *data)
 {
 	char tmp[sizeof docpath + 8], dir[sizeof docpath], *slash;
-	struct stat before, now;
+	struct stat old;
 	bool had, ok;
 	int fd;
 
 	snprintf(tmp, sizeof tmp, "%s.tmp", docpath);
 	mkdirs(docpath);
-	unsaved = true;
-	had = stat(docpath, &before) == 0;
+	had = stat(docpath, &old) == 0;
 	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)) < 0) {
 		notify("could not save %s: %s", docpath, strerror(errno));
-		return;
+		return false;
 	}
 	ok = write(fd, data, strlen(data)) == (ssize_t)strlen(data);
 	if (ok && had)
-		ok = fchmod(fd, before.st_mode & 07777) == 0;
+		ok = fchmod(fd, old.st_mode & 07777) == 0;
 	ok = ok && fsync(fd) == 0;
 	ok = close(fd) == 0 && ok;
-	if (!ok) {
+	if (!ok || rename(tmp, docpath) < 0) {
 		notify("could not save %s: %s", docpath, strerror(errno));
 		unlink(tmp);
-		return;
-	}
-	/* someone wrote it while we did: theirs wins, ours is one undo away */
-	if (had != (stat(docpath, &now) == 0) || (had && !samefile(&before, &now))) {
-		unlink(tmp);
-		filechanged = true;
-		return;
-	}
-	if (rename(tmp, docpath) < 0) {
-		notify("could not save %s: %s", docpath, strerror(errno));
-		unlink(tmp);
-		return;
+		return false;
 	}
 	snprintf(dir, sizeof dir, "%s", docpath);
 	if ((slash = strrchr(dir, '/')))
@@ -1362,9 +1337,7 @@ writefile(const char *data)
 		fsync(fd); /* the rename itself */
 		close(fd);
 	}
-	free(disk);
-	disk = xstrdup(data);
-	unsaved = false;
+	return true;
 }
 
 static void
@@ -1387,47 +1360,11 @@ pushhist(char *s)
 	hcur = nhist - 1;
 }
 
-/*
- * If someone else wrote the file (an agent, git), take it; what was on the
- * screen stays one undo away. True: the file is theirs, do not write it.
- */
-static bool
-absorb(void)
-{
-	char err[300], *now = readfile(docpath);
-
-	if (!now) {
-		if (errno == ENOENT)
-			return false;
-		notify("cannot read the file: %s", strerror(errno));
-		return true;
-	}
-	if (disk && !strcmp(now, disk)) {
-		free(now);
-		return false;
-	}
-	if (!nels)
-		fitted = false; /* something came onto an empty board: show it */
-	if (!loadstring(now, err, sizeof err)) {
-		free(now);
-		notify("the file was changed and is broken, %s (Ctrl+s: overwrite it)", err);
-		return true;
-	}
-	free(disk);
-	disk = now;
-	unsaved = false;
-	pushhist(serialize(false));
-	notify("the file was changed: loaded (Ctrl+z: back)");
-	return true;
-}
-
-/* the state at hcur into the file, unless someone was there first */
+/* the state at hcur into the file */
 static void
 store(void)
 {
-	unsaved = true;
-	if (!absorb())
-		writefile(hist[hcur]);
+	writefile(hist[hcur]);
 }
 
 /* a finished change: into the history and the file */
@@ -2650,10 +2587,9 @@ save(const Arg *arg)
 {
 	char *s = serialize(false);
 	(void)arg;
-	writefile(s);
-	free(s);
-	if (!unsaved)
+	if (writefile(s))
 		notify("saved %s", docpath);
+	free(s);
 }
 
 static void
@@ -3941,7 +3877,7 @@ overlap(const Elem *a, const Elem *b)
 		printf("line %d: %s overlaps %s (line %d)\n", b->line, b->name, a->name, a->line);
 }
 
-/* board export FILE OUT, board check FILE: for scripts and agents */
+/* board export FILE OUT, board check FILE: without a window */
 static int
 headless(const char *file, const char *out)
 {
@@ -3988,9 +3924,9 @@ main(int argc, char **argv)
 	struct wl_registry *reg;
 	cairo_surface_t *ms;
 	sigset_t mask;
-	int sfd, only, ifd;
+	int sfd, only;
 	bool cli;
-	char *doc, err[300], dir[sizeof docpath], title[sizeof docpath + 16];
+	char *doc, err[300], title[sizeof docpath + 16];
 	const char *base;
 
 	/* theme.sh sends SIGUSR1 to every board, also to board check and to
@@ -4012,7 +3948,7 @@ main(int argc, char **argv)
 	}
 	setpaths(cli ? 1 : argc, argv);
 	if (!cli) {
-		/* room for .unsaved and .png at the end */
+		/* room for .tmp and .png at the end */
 		if (strlen(docpath) >= PATH_MAX)
 			refuse("the path is too long: %.200s...", docpath);
 		canonpath();
@@ -4035,16 +3971,10 @@ main(int argc, char **argv)
 	if (cli)
 		return headless(argv[2], argc == 4 ? argv[3] : NULL);
 
-	/* watch the directory: most programs replace the file, as we do */
-	snprintf(dir, sizeof dir, "%s", docpath);
-	*(strrchr(dir, '/') + (strrchr(dir, '/') == dir)) = 0;
-	if ((ifd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK)) >= 0)
-		inotify_add_watch(ifd, dir, IN_CLOSE_WRITE | IN_MOVED_TO);
-
 	if ((doc = readfile(docpath))) {
 		if (*doc && !loadstring(doc, err, sizeof err))
 			refuse("%s, %s. Left as it is", docpath, err);
-		disk = doc;
+		free(doc);
 	} else if (errno != ENOENT) {
 		refuse("cannot read %s: %s", docpath, strerror(errno));
 	}
@@ -4085,10 +4015,9 @@ main(int argc, char **argv)
 	wl_surface_commit(surf);
 
 	while (running) {
-		struct pollfd fds[5] = {
+		struct pollfd fds[4] = {
 			{ wl_display_get_fd(dpy), POLLIN, 0 }, { sfd, POLLIN, 0 },
 			{ only, POLLIN, 0 }, { in.fd, POLLIN, 0 }, /* fd -1 is skipped */
-			{ ifd, POLLIN, 0 },
 		};
 		long long now = now_ms(), wake = -1;
 		int timeout;
@@ -4101,12 +4030,6 @@ main(int argc, char **argv)
 		}
 		if (toast_until && now >= toast_until) {
 			toast_until = 0;
-			redraw();
-		}
-		if (filechanged && !edit_id && drag.mode == D_NONE) {
-			filechanged = false;
-			if (!absorb() && unsaved)
-				writefile(hist[hcur]); /* the broken file is gone */
 			redraw();
 		}
 		if (need_redraw && configured && !frame_pending)
@@ -4125,7 +4048,7 @@ main(int argc, char **argv)
 			break;
 		}
 		fds[3].fd = in.fd; /* a paste may have started above */
-		if (poll(fds, 5, timeout) < 0 && errno != EINTR) {
+		if (poll(fds, 4, timeout) < 0 && errno != EINTR) {
 			wl_display_cancel_read(dpy);
 			break;
 		}
@@ -4137,17 +4060,6 @@ main(int argc, char **argv)
 		}
 		if (fds[0].revents & (POLLERR | POLLHUP))
 			break;
-		if (fds[4].revents & POLLIN) {
-			char ev[4096] __attribute__((aligned(8)));
-			ssize_t n;
-			while ((n = read(ifd, ev, sizeof ev)) > 0)
-				for (char *q = ev; q < ev + n;) {
-					struct inotify_event *ie = (struct inotify_event *)q;
-					if (ie->len && !strcmp(ie->name, strrchr(docpath, '/') + 1))
-						filechanged = true;
-					q += sizeof *ie + ie->len;
-				}
-		}
 		if (fds[3].revents)
 			readpaste();
 		if (fds[2].revents & POLLIN) {
@@ -4177,12 +4089,5 @@ main(int argc, char **argv)
 	}
 	if (edit_id)
 		end_edit();
-	if (unsaved) {
-		/* the file holds something we could not read: keep both */
-		snprintf(docpath + strlen(docpath), sizeof docpath - strlen(docpath), ".unsaved");
-		writefile(hist[hcur]);
-		if (!unsaved)
-			refuse("the file was broken by another program; your board is in %s", docpath);
-	}
 	return 0;
 }
