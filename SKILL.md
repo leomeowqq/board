@@ -38,16 +38,28 @@ pen ink 2 width 4 path 100,400 120,420 150,410
 
 - Shapes: `rect`, `ellipse`, `diamond`: `NAME "label" at X,Y size WxH`.
   X,Y is the top left corner, y grows down. `at` is required, size defaults to
-  160x80. Labels wrap inside the shape; `\n` breaks a line, `\"` is a quote.
-- `text NAME "words" at X,Y`: free text, does not wrap.
+  160x80. Labels wrap inside the shape; `\n` breaks a line, `\t` is a tab,
+  `\"` a quote, `\\` a backslash.
+- `text NAME "words" at X,Y`: free text, does not wrap, has no `size`.
 - `arrow END -> END "label"`, `line END -> END`: an END is the name of a shape
-  or text, or `X,Y`. Named ends stick to the element, so give no coordinates
-  for them. `elbow` makes right angles.
+  or text, or `X,Y`; the two ends are not the same element. Named ends stick
+  to the element, so give no coordinates for them. `elbow` makes right angles.
 - `pen path X,Y X,Y ...`: freehand, `path` comes last.
-- Names: letters, digits, `_`, `-`, starting with a letter, unique.
-- After that, in any order: `ink 0..7` (line and text colour), `fill 0..7`
-  (tint) or `fill panel` (opaque), `width 1..64` (default 2), `font N`
-  (default 18), `dashed`, `dotted`.
+- Names: only shapes and text have one; it comes right after the kind and may
+  be left out (board makes one up). Letters, digits, `_`, `-`, starting with a
+  letter or `_`, at most 64 bytes, unique. Not a name: `at size ink fill width
+  font dashed dotted elbow path panel`.
+- Numbers are plain decimals: `120`, `-3.5`, `1e3`; no hex. Coordinates
+  -10000000..10000000, sizes up to 10000000 (below 1 is read as 1).
+- After that, in any order:
+  - `ink 0..7` (line and text colour): every element.
+  - `fill 0..7` (tint) or `fill panel` (opaque): shapes only.
+  - `width 1..64`, a whole number (default 2): shapes, arrows, lines, pen.
+  - `font N`, 4..1000 (default 18): shapes, text, arrows, lines.
+  - `dashed`, `dotted`: shapes, arrows, lines, pen.
+  - `elbow`: arrows and lines only.
+  - `width` on text, `font` on pen and `dashed`/`dotted` on text are taken
+    but do nothing. Anything else in the wrong place is a mistake.
 - Inks follow the user's theme: 0 text colour, 1 red, 2 orange, 3 yellow,
   4 green, 5 cyan, 6 blue, 7 purple. There are no hex colours.
 - Later lines are drawn on top: put a big frame before what is inside it.

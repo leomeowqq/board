@@ -64,6 +64,7 @@ enum { T_SELECT, T_RECT, T_ELLIPSE, T_DIAMOND, T_ARROW, T_LINE, T_PEN, T_TEXT, T
 enum { K_RECT, K_ELLIPSE, K_DIAMOND, K_ARROW, K_LINE, K_PEN, K_TEXT, NKINDS };
 #define NINKS 8
 #define FILL_PANEL NINKS /* fill: -1 none, 0..7 tinted ink, 8 opaque panel */
+#define NAME_MAX_LEN 64 /* bytes in a name */
 enum { C_BG, C_PANEL, C_BORDER, C_DIM, C_TEXT, C_BRIGHT, C_ACCENT, C_INK0, NCOLORS = C_INK0 + NINKS };
 
 typedef union { int i; double f; } Arg;
@@ -271,7 +272,7 @@ notify(const char *fmt, ...)
 static void
 mkdirs(const char *path)
 {
-	char buf[PATH_MAX];
+	char buf[sizeof docpath];
 	snprintf(buf, sizeof buf, "%s", path);
 	for (char *p = buf + 1; *p; p++) {
 		if (*p != '/')
@@ -460,13 +461,19 @@ nametaken(const char *n, const Elem *except)
 	return false;
 }
 
+/* base, or base-2, base-3...: shortened at a whole letter so that the
+ * name stays within NAME_MAX_LEN */
 static void
 setname(Elem *e, const char *base)
 {
-	char buf[160];
-	snprintf(buf, sizeof buf, "%s", base);
-	for (int i = 2; nametaken(buf, e); i++)
-		snprintf(buf, sizeof buf, "%s-%d", base, i);
+	char buf[NAME_MAX_LEN + 1], suf[16] = "";
+	for (int i = 1; i == 1 || nametaken(buf, e); i++) {
+		size_t n = strlen(base), k = i > 1 ? (size_t)snprintf(suf, sizeof suf, "-%d", i) : 0;
+		if (n > NAME_MAX_LEN - k)
+			for (n = NAME_MAX_LEN - k; n > 0 && ((unsigned char)base[n] & 0xc0) == 0x80; n--)
+				;
+		snprintf(buf, sizeof buf, "%.*s%s", (int)n, base, suf);
+	}
 	free(e->name);
 	e->name = xstrdup(buf);
 }
@@ -949,7 +956,7 @@ isname(const char *s)
 	static const char *words[] = {
 		"at", "size", "ink", "fill", "width", "font", "dashed", "dotted", "elbow", "path", "panel",
 	};
-	if (!g_unichar_isalpha(g_utf8_get_char(s)) && *s != '_')
+	if ((!g_unichar_isalpha(g_utf8_get_char(s)) && *s != '_') || strlen(s) > NAME_MAX_LEN)
 		return false;
 	for (size_t i = 0; i < LEN(words); i++)
 		if (!strcmp(s, words[i]))
@@ -997,6 +1004,13 @@ word(char **p, bool *str)
 	return d;
 }
 
+/* strtod also takes 0x10, inf and nan: the file has only 12, -3.5, 1e3 */
+static bool
+decimal(const char *s, const char *end)
+{
+	return end > s && strspn(s, "0123456789.+-eE") >= (size_t)(end - s);
+}
+
 static bool
 number(const char *s, double lo, double hi, double *v)
 {
@@ -1004,7 +1018,14 @@ number(const char *s, double lo, double hi, double *v)
 	if (!s || !*s)
 		return false;
 	*v = strtod(s, &q);
-	return !*q && *v >= lo && *v <= hi;
+	return !*q && decimal(s, q) && *v >= lo && *v <= hi;
+}
+
+/* ink, fill, width: no fractions */
+static bool
+whole(const char *s, double lo, double hi, double *v)
+{
+	return number(s, lo, hi, v) && *v == floor(*v);
 }
 
 static bool
@@ -1014,7 +1035,7 @@ pair(const char *s, char sep, double lo, double *a, double *b)
 	if (!s)
 		return false;
 	*a = strtod(s, &q);
-	return q != s && *q == sep && *a >= lo && *a <= 1e7 && number(q + 1, lo, 1e7, b);
+	return decimal(s, q) && *q == sep && *a >= lo && *a <= 1e7 && number(q + 1, lo, 1e7, b);
 }
 
 static bool
@@ -1080,22 +1101,24 @@ readline2(char *p, int line)
 				return "expected: at x,y";
 			at = true;
 		} else if (!strcmp(w, "size") && isshape(kind)) {
-			if (!pair(word(&p, &str), 'x', 1, &e->w, &e->h))
+			if (!pair(word(&p, &str), 'x', 0, &e->w, &e->h))
 				return "expected: size WIDTHxHEIGHT";
+			e->w = MAX(e->w, 1); /* older boards could save size 0 */
+			e->h = MAX(e->h, 1);
 		} else if (!strcmp(w, "ink")) {
-			if (!number(word(&p, &str), 0, NINKS - 1, &v))
+			if (!whole(word(&p, &str), 0, NINKS - 1, &v))
 				return "expected: ink 0..7";
 			e->stroke = (int)v;
 		} else if (!strcmp(w, "fill") && isshape(kind)) {
 			w = word(&p, &str);
 			if (w && !strcmp(w, "panel"))
 				v = FILL_PANEL;
-			else if (!number(w, 0, NINKS - 1, &v))
+			else if (!whole(w, 0, NINKS - 1, &v))
 				return "expected: fill 0..7 or fill panel";
 			e->fill = (int)v;
 		} else if (!strcmp(w, "width")) {
-			if (!number(word(&p, &str), 1, 64, &v))
-				return "expected: width 1..64";
+			if (!whole(word(&p, &str), 1, 64, &v))
+				return "expected: width 1..64, a whole number";
 			e->width = (int)v;
 		} else if (!strcmp(w, "font")) {
 			if (!number(word(&p, &str), 4, 1000, &e->fsize))
@@ -1113,6 +1136,9 @@ readline2(char *p, int line)
 					return "expected: path x,y x,y ... at the end of the line";
 				addpt(e, q);
 			}
+		} else if (first && bindable(e) && strlen(w) > NAME_MAX_LEN) {
+			snprintf(msg, sizeof msg, "a name is at most %d bytes", NAME_MAX_LEN);
+			return msg;
 		} else {
 			snprintf(msg, sizeof msg, *w == '"' ? "a text has no closing quote"
 			         : "\"%.40s\" does not belong here", w);
@@ -1134,6 +1160,13 @@ num(const char **p)
 	double v = strtod(*p, &q);
 	*p = q;
 	return isfinite(v) ? v : 0;
+}
+
+/* what board 2 can write back: the same bounds as pair() */
+static double
+coord(const char **p)
+{
+	return fmin(fmax(num(p), -1e7), 1e7);
 }
 
 /* the first format: every field by position, elements by number */
@@ -1167,13 +1200,13 @@ readline1(char *line)
 	e->fsize = clampi(num(&p), 4, 1000);
 	e->a = clampi(num(&p), 0, INT_MAX);
 	e->b = clampi(num(&p), 0, INT_MAX);
-	e->x = num(&p);
-	e->y = num(&p);
-	e->w = fmax(num(&p), 1);
-	e->h = fmax(num(&p), 1);
+	e->x = coord(&p);
+	e->y = coord(&p);
+	e->w = fmax(coord(&p), 1);
+	e->h = fmax(coord(&p), 1);
 	np = clampi(num(&p), 0, 1000000);
 	for (int i = 0; i < np && *p && *p != '"'; i++) {
-		double x = num(&p), y = num(&p);
+		double x = coord(&p), y = coord(&p);
 		addpt(e, P(x, y));
 	}
 	line += p - line;
@@ -1277,26 +1310,57 @@ static char *disk;
 static bool unsaved;     /* the last change is not in the file */
 static bool filechanged; /* someone wrote it, look when the hands are free */
 
+static bool
+samefile(const struct stat *a, const struct stat *b)
+{
+	return a->st_ino == b->st_ino && a->st_dev == b->st_dev && a->st_size == b->st_size &&
+	       a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec;
+}
+
+/* into a temporary file, then over the old one: never half a board */
 static void
 writefile(const char *data)
 {
-	char tmp[PATH_MAX + 8];
-	FILE *f;
-	bool ok;
+	char tmp[sizeof docpath + 8], dir[sizeof docpath], *slash;
+	struct stat before, now;
+	bool had, ok;
+	int fd;
 
 	snprintf(tmp, sizeof tmp, "%s.tmp", docpath);
 	mkdirs(docpath);
 	unsaved = true;
-	if (!(f = fopen(tmp, "w"))) {
+	had = stat(docpath, &before) == 0;
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)) < 0) {
 		notify("could not save %s: %s", docpath, strerror(errno));
 		return;
 	}
-	ok = fputs(data, f) >= 0;
-	ok = fclose(f) == 0 && ok;
-	if (!ok || rename(tmp, docpath) < 0) {
+	ok = write(fd, data, strlen(data)) == (ssize_t)strlen(data);
+	if (ok && had)
+		ok = fchmod(fd, before.st_mode & 07777) == 0;
+	ok = ok && fsync(fd) == 0;
+	ok = close(fd) == 0 && ok;
+	if (!ok) {
 		notify("could not save %s: %s", docpath, strerror(errno));
 		unlink(tmp);
 		return;
+	}
+	/* someone wrote it while we did: theirs wins, ours is one undo away */
+	if (had != (stat(docpath, &now) == 0) || (had && !samefile(&before, &now))) {
+		unlink(tmp);
+		filechanged = true;
+		return;
+	}
+	if (rename(tmp, docpath) < 0) {
+		notify("could not save %s: %s", docpath, strerror(errno));
+		unlink(tmp);
+		return;
+	}
+	snprintf(dir, sizeof dir, "%s", docpath);
+	if ((slash = strrchr(dir, '/')))
+		*(slash + (slash == dir)) = 0;
+	if ((fd = open(slash ? dir : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0) {
+		fsync(fd); /* the rename itself */
+		close(fd);
 	}
 	free(disk);
 	disk = xstrdup(data);
@@ -1410,7 +1474,8 @@ namefromtext(Elem *e)
 
 	if (!e->autoname || !*e->text)
 		return;
-	for (const char *p = e->text; *p && chars < 24; p = g_utf8_next_char(p)) {
+	/* a letter is up to 4 bytes, a dash 1: stop while the name still fits */
+	for (const char *p = e->text; *p && chars < 24 && n + 5 <= NAME_MAX_LEN; p = g_utf8_next_char(p)) {
 		gunichar c = g_utf8_get_char(p);
 		if (!(n ? g_unichar_isalnum(c) : g_unichar_isalpha(c))) {
 			dash = n > 0;
@@ -2054,7 +2119,7 @@ exportimg(const Arg *arg)
 {
 	static const char *exts[] = { ".png", ".svg", ".pdf" };
 	bool onlysel = nsel() > 0;
-	char path[PATH_MAX + 8], *dot, *slash;
+	char path[sizeof docpath + 8], *dot, *slash;
 	const char *bad;
 
 	snprintf(path, sizeof path, "%s", docpath);
@@ -2062,7 +2127,7 @@ exportimg(const Arg *arg)
 	slash = strrchr(path, '/');
 	if (dot && (!slash || dot > slash))
 		*dot = 0;
-	strcat(path, exts[arg->i]);
+	snprintf(path + strlen(path), sizeof path - strlen(path), "%s", exts[arg->i]);
 	if ((bad = exportto(path, onlysel)))
 		notify("%s: %s", path, bad);
 	else
@@ -2920,8 +2985,8 @@ motion(void)
 			}
 			e->x = MIN(q.x, drag.anchor.x);
 			e->y = MIN(q.y, drag.anchor.y);
-			e->w = fabs(q.x - drag.anchor.x);
-			e->h = fabs(q.y - drag.anchor.y);
+			e->w = MAX(fabs(q.x - drag.anchor.x), 1); /* the file has no size 0 */
+			e->h = MAX(fabs(q.y - drag.anchor.y), 1);
 			relayout();
 		} else {
 			id = topmost(p, true, e->a);
@@ -3702,6 +3767,8 @@ kbd_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay)
 	(void)k;
 	rep_rate = rate;
 	rep_delay = delay;
+	if (rate <= 0)
+		rep_key = 0; /* no repeat; and the loop divides by the rate */
 }
 
 static const struct wl_keyboard_listener kbd_listener = {
@@ -3780,8 +3847,10 @@ setpaths(int argc, char **argv)
 	else
 		snprintf(colorspath, sizeof colorspath, "%s/.config/board/colors", home);
 	if (argc > 1) {
-		if (argv[1][0] == '/' || !getcwd(docpath, sizeof docpath))
+		if (argv[1][0] == '/')
 			snprintf(docpath, sizeof docpath, "%s", argv[1]);
+		else if (!getcwd(docpath, sizeof docpath)) /* the directory is gone */
+			snprintf(docpath, sizeof docpath, "./%s", argv[1]);
 		else
 			snprintf(docpath + strlen(docpath), sizeof docpath - strlen(docpath), "/%s", argv[1]);
 	} else if (data && *data) {
@@ -3796,7 +3865,7 @@ setpaths(int argc, char **argv)
 static void
 canonpath(void)
 {
-	char real[PATH_MAX], dir[PATH_MAX], *slash;
+	char real[PATH_MAX], dir[sizeof docpath], *slash;
 	if (realpath(docpath, real)) {
 		snprintf(docpath, sizeof docpath, "%s", real);
 		return;
@@ -3808,9 +3877,9 @@ canonpath(void)
 	*slash = 0;
 	if (realpath(*dir ? dir : "/", real) &&
 	    strlen(real) + strlen(slash + 1) + 2 <= sizeof docpath) {
-		char base[PATH_MAX];
+		char base[sizeof docpath];
 		snprintf(base, sizeof base, "%s", slash + 1);
-		strcpy(docpath, strcmp(real, "/") ? real : "");
+		strcpy(docpath, strcmp(real, "/") ? real : ""); /* fits: checked above */
 		strcat(docpath, "/");
 		strcat(docpath, base);
 	}
@@ -3921,8 +3990,14 @@ main(int argc, char **argv)
 	sigset_t mask;
 	int sfd, only, ifd;
 	bool cli;
-	char *doc, err[300], dir[PATH_MAX], title[PATH_MAX + 16];
+	char *doc, err[300], dir[sizeof docpath], title[sizeof docpath + 16];
 	const char *base;
+
+	/* theme.sh sends SIGUSR1 to every board, also to board check and to
+	 * one still starting: by default it would kill them */
+	sigemptyset(&mask);
+	sigaddset(&mask, SIGUSR1);
+	sigprocmask(SIG_BLOCK, &mask, NULL);
 
 	if (argc > 1 && (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))) {
 		puts("usage: board [file]                       (? inside for keys)\n"
@@ -3937,6 +4012,9 @@ main(int argc, char **argv)
 	}
 	setpaths(cli ? 1 : argc, argv);
 	if (!cli) {
+		/* room for .unsaved and .png at the end */
+		if (strlen(docpath) >= PATH_MAX)
+			refuse("the path is too long: %.200s...", docpath);
 		canonpath();
 		only = onlyone();
 		unsetenv("XDG_ACTIVATION_TOKEN");
@@ -3975,8 +4053,6 @@ main(int argc, char **argv)
 	nhist = 1;
 	hcur = 0;
 
-	sigemptyset(&mask);
-	sigaddset(&mask, SIGUSR1);
 	sigaddset(&mask, SIGINT);
 	sigaddset(&mask, SIGTERM);
 	sigprocmask(SIG_BLOCK, &mask, NULL);
@@ -4103,7 +4179,7 @@ main(int argc, char **argv)
 		end_edit();
 	if (unsaved) {
 		/* the file holds something we could not read: keep both */
-		strcat(docpath, ".unsaved");
+		snprintf(docpath + strlen(docpath), sizeof docpath - strlen(docpath), ".unsaved");
 		writefile(hist[hcur]);
 		if (!unsaved)
 			refuse("the file was broken by another program; your board is in %s", docpath);
