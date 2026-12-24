@@ -1,216 +1,225 @@
 # board
 
-Дошка для малювання й пояснень під Wayland: прямокутники, еліпси, ромби,
-стрілки, що чіпляються до фігур (блок-схеми), лінії, олівець і текст на
-нескінченному полотні. Чистий C: wayland-client, cairo, pango, xkbcommon.
+A whiteboard for drawing and explaining things on Wayland: rectangles,
+ellipses, diamonds, arrows that stick to shapes (flowcharts), lines, a pen
+and text on an endless canvas. Pure C: wayland-client, cairo, pango,
+xkbcommon.
 
-Як користуватися: одразу нижче. Навіщо це, як влаштовано і що далі:
-[Про проєкт](#про-проєкт).
+How to use it: right below. Why it exists, how it is built and what comes
+next: [About the project](#about-the-project). [Українською](README.uk.md)
 
 ```sh
 board              # $XDG_DATA_HOME/board/board.board
-board plan.board   # інший файл
+board plan.board   # another file
 ```
 
-Кожна зміна одразу пишеться у файл. Файл текстовий, один елемент на рядок.
-`?` у вікні показує всі клавіші. У niri: `Mod+B`.
+Every change goes into the file at once. The file is plain text, one
+element per line. `?` in the window shows all keys. In niri: `Mod+B`.
 
-Один файл відкритий лише в одному вікні: повторний запуск показує вже
-відкрите. Файл, який не є дошкою (або має рядки, яких board не розуміє,
-наприклад конфлікт git), не відкривається і лишається як був.
+A file is open in one window only: starting board on it again shows the
+window that is already open. A file that is not a board (or has lines board
+doesn't understand, a git conflict for example) is not opened and stays as
+it was.
 
-Буфер обміну системний: текст з інших програм вставляється як текст на
-дошці або в підпис, який редагуєш; скопійовані фігури вставляються в інше
-вікно board, а в інші програми йдуть їхні підписи. `Ctrl+c` під час
-редагування копіює весь підпис.
+The clipboard is the system one: text from other programs is pasted as text
+on the board, or into the label you are editing; copied shapes paste into
+another board window, and other programs get their labels. `Ctrl+c` while
+editing copies the whole label.
 
-## Блок-схема за хвилину
+## A flowchart in a minute
 
-1. `r`, клік: блок. `Enter`, підпис, `Esc`.
-2. `Ctrl+→` (`↓ ← ↑`): поруч новий такий самий блок, уже зі стрілкою від
-   попереднього, одразу можна писати підпис.
-3. `a` і тягнути від однієї фігури до іншої: стрілка приклеїться до обох
-   і їздитиме за ними. Подвійний клік по стрілці: підпис на ній («так», «ні»).
-4. `b` на виділених стрілках: під прямим кутом. `d`: ромб для умов.
-5. `Ctrl+e`: PNG поруч із файлом, `Ctrl+Shift+e`: SVG, `Ctrl+p`: PDF. Якщо щось виділено,
-   експортується тільки виділене.
+1. `r`, click: a box. `Enter`, the label, `Esc`.
+2. `Ctrl+→` (`↓ ← ↑`): a new box of the same kind next to it, already with
+   an arrow from the previous one; type its label right away.
+3. `a` and drag from one shape to another: the arrow sticks to both and
+   follows them. Double click on an arrow: a label on it ("yes", "no").
+4. `b` on selected arrows: right angles. `d`: a diamond for conditions.
+5. `Ctrl+e`: PNG next to the file, `Ctrl+Shift+e`: SVG, `Ctrl+p`: PDF. If
+   something is selected, only that is exported.
 
-## Файл
+## The file
 
 ```
 board 2
 rect api "API gateway" at 100,160 size 160x80
 diamond auth "token ok?" at 360,140 size 180x120 ink 3 fill 3
 arrow api -> auth "request"
-text title "Запит" at 100,60 font 32
+text title "Request" at 100,60 font 32
 ```
 
-Стрілки посилаються на імена, тому пересунутий блок змінює один рядок.
-Ім'я блоку береться з першого підпису: літери, цифри, `_`, `-`, на
-початку літера або `_`, до 64 байтів; слова `at size ink fill width font
-dashed dotted elbow path panel` іменами бути не можуть. Числа тільки
-десяткові (`0x10` – помилка), `ink`, `fill`, `width` – цілі. Приклад: `example.board`, схема
-цього конфіга NixOS.
+Arrows refer to names, so a moved box changes one line. A box gets its
+name from its first label: letters, digits, `_`, `-`, starting with a
+letter or `_`, up to 64 bytes; the words `at size ink fill width font
+dashed dotted elbow path panel` can't be names. Numbers are decimal only
+(`0x10` is an error), `ink`, `fill`, `width` are whole numbers. Example:
+`example.board`, a map of my NixOS config.
 
-Формат коротко:
+The format in short:
 
-- фігури `rect`, `ellipse`, `diamond`: `ІМ'Я "підпис" at X,Y size WxH`
-  (`at` обов'язковий, розмір за замовчуванням 160x80); `text ІМ'Я "слова"
-  at X,Y`; `arrow КІНЕЦЬ -> КІНЕЦЬ "підпис"`, `line КІНЕЦЬ -> КІНЕЦЬ`, де
-  кінець – ім'я фігури чи тексту або `X,Y`; `pen path X,Y X,Y ...`;
-- далі в будь-якому порядку: `ink 0..7` (усі), `fill 0..7` або `fill panel`
-  (тільки фігури), `width 1..64` (фігури, стрілки, лінії, олівець), `font N`
-  4..1000, `dashed`, `dotted`, `elbow` (тільки стрілки й лінії);
-- у підписах `\n`, `\t`, `\"`, `\\`; координати до ±10000000.
+- shapes `rect`, `ellipse`, `diamond`: `NAME "label" at X,Y size WxH`
+  (`at` is required, the default size is 160x80); `text NAME "words" at
+  X,Y`; `arrow END -> END "label"`, `line END -> END`, where an end is the
+  name of a shape or text, or `X,Y`; `pen path X,Y X,Y ...`;
+- then in any order: `ink 0..7` (all), `fill 0..7` or `fill panel` (shapes
+  only), `width 1..64` (shapes, arrows, lines, pen), `font N` 4..1000,
+  `dashed`, `dotted`, `elbow` (arrows and lines only);
+- in labels `\n`, `\t`, `\"`, `\\`; coordinates up to ±10000000.
 
-Файл читається весь або ніяк: якщо в ньому помилка, board пише номер рядка
-і не відкриває його. Коментарів у форматі немає. Старі файли `board 1`
-відкриваються і зберігаються вже як `board 2`.
+A file is read whole or not at all: if it has an error, board prints the
+line number and doesn't open it. The format has no comments. Old `board 1`
+files open and are saved as `board 2`.
 
 ```sh
-board export plan.board plan.png   # або .svg, .pdf; без вікна
-board check plan.board             # помилки, накладання, завеликі підписи
+board export plan.board plan.png   # or .svg, .pdf; no window
+board check plan.board             # errors, overlaps, labels too big
 ```
 
-## Налаштування
+## Settings
 
-Клавіші, шрифти, розміри, кольори за замовчуванням: `config.def.h` (при
-збірці копіюється в `config.h`). Після змін: `nos`.
+Keys, fonts, sizes, default colours: `config.def.h` (copied to `config.h`
+on build). Rebuild after changes.
 
-Кольори без перезбірки: `~/.config/board/colors`, його пише home-manager
-(`home/desktop-ui.nix`, блок Board):
+Colours without a rebuild: `~/.config/board/colors`. In my config
+home-manager writes it (`home/desktop-ui.nix`, the Board block):
 
-- `palette = "bar"`: сірі кольори waybar, walker і niri;
-- `palette = "stylix"`: тема Stylix; при зміні теми через меню `theme.sh`
-  надсилає відкритому board `SIGUSR1`, і він перечитує кольори.
+- `palette = "bar"`: the greys of waybar, walker and niri;
+- `palette = "stylix"`: the Stylix theme; when the theme changes through the
+  menu, `theme.sh` sends an open board `SIGUSR1` and it reads the colours
+  again.
 
-`ink0`..`ink7` – кольори, якими малюєш. У файлі дошки зберігається номер
-кольору, а не сам колір, тож малюнок іде за темою.
+`ink0`..`ink7` are the colours you draw with. A board file stores the
+number of a colour, not the colour itself, so a drawing follows the theme.
 
-## Збірка без Nix
+## Building without Nix
 
 ```sh
 make && sudo make install
 ```
 
-Потрібні pkg-config, wayland-scanner, wayland, wayland-protocols, cairo,
+Needs pkg-config, wayland-scanner, wayland, wayland-protocols, cairo,
 pango, libxkbcommon.
 
-# Про проєкт
+# About the project
 
-## Навіщо
+## Why
 
-Потрібна була програма на кшталт Freeform або Excalidraw: щось намалювати,
-пояснити, зібрати блок-схему. Умови: компільована мова (вийшов чистий C) і
-кольори, що пасують до решти системи: або сірі, як у waybar, walker і niri,
-або тема Stylix.
+I wanted something like Freeform or Excalidraw: to draw something, explain
+it, put a flowchart together. The conditions: a compiled language (it
+became pure C) and colours that fit the rest of the system: either greys,
+like waybar, walker and niri, or the Stylix theme.
 
-Це інструмент для себе: невеликий, гарний і зручний для малювання.
-Публікація на GitHub можлива, але рішення приймаються не заради неї.
+It is a tool for myself: small, good-looking and comfortable to draw with.
+Publishing it on GitHub is fine, but decisions aren't made for that.
 
-## Що зроблено
+## What was done
 
-24 грудня 2026, крім останнього рядка:
+24 December 2026, except the last row:
 
-| коли | що |
+| when | what |
 |---|---|
-| 15:25 | ідея |
-| 16:00 | перша версія: фігури, стрілки, олівець, текст, undo, зум, PNG і SVG, `Mod+B`, кольори |
-| 17:41 | захист від втрати даних, одне вікно на файл, системний буфер обміну |
-| 17:52 | формат `board 2`, перечитування файлу наживо, `export` і `check`, PDF, скіл для агентів |
+| 15:25 | the idea |
+| 16:00 | first version: shapes, arrows, pen, text, undo, zoom, PNG and SVG, `Mod+B`, colours |
+| 17:41 | protection against data loss, one window per file, system clipboard |
+| 17:52 | the `board 2` format, live re-reading of the file, `export` and `check`, PDF, a skill for agents |
 | 18:11 | `example.board` |
-| 22:22 | перший коміт, `56b4a92` |
-| 23:00 | перевірка коду і 8 виправлень: плоска фігура, довгі імена, `SIGUSR1` під час `check`/`export`, надійне збереження (`fsync`, права файлу, чужий запис), `2760b0b` |
-| 25.12 | прибрано скіл для агентів і перечитування файлу наживо: board лишається інструментом для себе |
+| 22:22 | first commit |
+| 23:00 | code review and 8 fixes: flat shapes, long names, `SIGUSR1` during `check`/`export`, safe saving (`fsync`, file mode, someone else's write) |
+| 25.12 | the agent skill and live re-reading removed: board stays a tool for myself |
 
-Перевірено в Linux-контейнері під sway (миша, клавіатура, скриншоти,
-valgrind), пакет збирається через nix. Ще не підтверджено:
+Tested in a Linux container under sway (mouse, keyboard, screenshots,
+valgrind); the package builds with nix. Not confirmed yet:
 
-- робота на справжньому NixOS під niri, зокрема перехід фокуса на вже
-  відкрите вікно;
-- сповіщення `notify-send`, коли файл не відкрився.
+- running on a real NixOS under niri, including moving the focus to a
+  window that is already open;
+- the `notify-send` notification when a file could not be opened.
 
-## Архітектура
+## Architecture
 
 ```
- миша, клавіатура          файл .board при запуску
+ mouse, keyboard           .board file at start
         |                          |
         v                          v
   handle_key, motion         readfile -> loadstring
         |                          |
         v                          v
-        +------> els[] <-----------+      документ у пам'яті
+        +------> els[] <-----------+      the document in memory
                  |   |
         commit   |   |   render, exportto
                  v   v
-     serialize: текст   cairo + pango: вікно, PNG, SVG, PDF
+     serialize: text    cairo + pango: window, PNG, SVG, PDF
         |        |
         v        v
-      hist[]   файл .board
-      (undo)   (.tmp, потім rename)
+      hist[]   .board file
+      (undo)   (.tmp, then rename)
 ```
 
-Один процес, один потік, один цикл `poll` у `main`. Він чекає на Wayland,
-сигнали (`SIGUSR1`: кольори), сокет «файл уже відкрито» і вставку з буфера.
+One process, one thread, one `poll` loop in `main`. It waits for Wayland,
+signals (`SIGUSR1`: colours), the "file already open" socket and clipboard
+pastes.
 
-| файл | що в ньому |
+| file | what is in it |
 |---|---|
-| `board.c` | уся програма |
-| `config.def.h` | клавіші, розміри, кольори за замовчуванням, текст довідки `?` |
-| `example.board` | приклад: схема цього конфіга NixOS |
-| `Makefile`, `board.desktop` | збірка і пункт меню |
+| `board.c` | the whole program |
+| `config.def.h` | keys, sizes, default colours, the `?` help text |
+| `example.board` | an example: a map of my NixOS config |
+| `Makefile`, `board.desktop` | build and menu entry |
 
-`board.c` поділено на розділи з коментарями-заголовками, у такому порядку:
+`board.c` is split into sections with heading comments, in this order:
 util, colours, geometry, elements, text, file and history, text editing,
 drawing, export, actions, input, clipboard, wayland, main.
 
-Поза цією текою:
+Outside this folder, in my NixOS config:
 
-- `system/packages.nix`: пакет;
-- `home/desktop-ui.nix`: файл кольорів;
+- `system/packages.nix`: the package;
+- `home/desktop-ui.nix`: the colours file;
 - `dotfiles/leo/niri/config.kdl`: `Mod+B`;
-- `dotfiles/leo/elephant/scripts/theme.sh`: `SIGUSR1` після зміни теми.
+- `dotfiles/leo/elephant/scripts/theme.sh`: `SIGUSR1` after a theme change.
 
-## Чому саме так
+## Why this way
 
-- **Без GTK і SDL.** Вікну потрібні полотно, панель і текст; для цього
-  досить cairo, pango і самого Wayland. Устрій той самий, що в `notibar`:
-  один файл на C, `config.def.h`, простий Makefile.
-- **Свій формат, а не `.excalidraw`.** Спочатку причиною була простота: для
-  JSON потрібен парсер. `board 1` був рядками чисел, і переваг для людини
-  майже не мав. `board 2` їх має: його легко прочитати, написати руками, а
-  в `git diff` один елемент займає один рядок. Ціна: інші
-  програми його не відкривають, тому є експорт.
-- **Імена замість номерів.** Стрілка `api -> auth` зрозуміла без пошуку, і
-  дві гілки git не дадуть різним блокам той самий номер. Однакові імена
-  можливі, але board про них скаже, а не приклеїть стрілку не туди.
-- **Файл читається весь або ніяк.** Пропущений при читанні рядок зник би при
-  першому ж збереженні. Тому помилка означає відмову з номером рядка.
-- **Один текст на все.** `serialize` пише і файл, і кроки undo, і
-  скопійовані фігури. Undo зберігає знімки всієї дошки (до 300): просто, і
-  для схем такого розміру досить.
-- **Файл читається лише при запуску.** Поки дошка відкрита, файл належить
-  їй: зміну іншою програмою наступна дія у вікні перезапише. Так простіше,
-  а редагувати відкриту дошку збоку немає потреби.
-- **Одне вікно на файл.** Перша копія тримає абстрактний сокет з іменем від
-  шляху до файлу. Ядро прибирає його разом із процесом, тож застарілих
-  lock-файлів не буває.
+- **No GTK, no SDL.** The window needs a canvas, a panel and text; cairo,
+  pango and Wayland itself are enough for that. Built the same way as
+  [notibar](https://github.com/leomeowqq/notibar): one C file,
+  `config.def.h`, a simple Makefile.
+- **Its own format, not `.excalidraw`.** At first the reason was
+  simplicity: JSON needs a parser. `board 1` was lines of numbers and had
+  almost nothing for a human. `board 2` does: it is easy to read and to
+  write by hand, and in `git diff` one element is one line. The price:
+  other programs don't open it, hence the export.
+- **Names instead of numbers.** The arrow `api -> auth` is clear without
+  searching, and two git branches can't give different boxes the same
+  number. Equal names are possible, but board tells you about them instead
+  of sticking an arrow to the wrong one.
+- **A file is read whole or not at all.** A line skipped while reading
+  would be gone at the first save. So an error means a refusal with the
+  line number.
+- **One text for everything.** `serialize` writes the file, the undo steps
+  and the copied shapes. Undo keeps snapshots of the whole board (up to
+  300): simple, and enough for diagrams of this size.
+- **The file is read only at start.** While the board is open, the file is
+  its own: a change by another program is overwritten by the next action
+  in the window. Simpler, and there is no need to edit an open board from
+  the side.
+- **One window per file.** The first instance holds an abstract socket
+  named after the file's path. The kernel removes it together with the
+  process, so there are no stale lock files.
 
-## Чого бракує
+## What is missing
 
-- картинок на дошці, зокрема вставки з буфера;
-- виділення частини тексту в підписі;
-- зуму жестами тачпада;
-- у вставленому тексті все після 64 КБ обрізається (з попередженням).
+- pictures on the board, including pasting them from the clipboard;
+- selecting part of the text in a label;
+- zooming with touchpad gestures;
+- in pasted text everything after 64 KB is cut off (with a warning).
 
-## Що далі
+## What next
 
-Спершу `nos` і звичайна робота в niri, щоб закрити непідтверджене вище.
+First, a rebuild and ordinary work in niri, to close what is not confirmed
+above.
 
-Решта: ідеї, а не обіцянки. Жодну ще не почато:
+The rest are ideas, not promises. None is started:
 
-- **імпорт і експорт `.excalidraw`**, щоб обмінюватися схемами з іншими;
-- **`board diff`**: дві версії схеми на одній картинці, додане зеленим,
-  видалене червоним, змінене жовтим. Корисно, якщо схеми справді житимуть у
-  git поруч із кодом;
-- **картинки** на дошці.
+- **import and export of `.excalidraw`**, to share diagrams with others;
+- **`board diff`**: two versions of a diagram in one picture, added in
+  green, removed in red, changed in yellow. Useful if diagrams really live
+  in git next to code;
+- **pictures** on the board.
