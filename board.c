@@ -580,6 +580,7 @@ static Pt center(const Elem *e);
 #define BOARD_PT
 #include "arrows.h"
 static bool newroute(const Elem *e, Route *r);
+static bool labelbox(const Elem *e, double *x, double *y, double *w, double *h);
 
 static Pt
 unit(Pt v)
@@ -879,24 +880,6 @@ ndots(const Elem *s)
 	return dots(s, p, n);
 }
 
-static Pt
-pathmid(const Pt *q, int n)
-{
-	double len = 0, half, acc = 0;
-	for (int i = 0; i + 1 < n; i++)
-		len += dist(q[i], q[i + 1]);
-	half = len / 2;
-	for (int i = 0; i + 1 < n; i++) {
-		double l = dist(q[i], q[i + 1]);
-		if (acc + l >= half && l > 0) {
-			double t = (half - acc) / l;
-			return P(q[i].x + t * (q[i + 1].x - q[i].x), q[i].y + t * (q[i + 1].y - q[i].y));
-		}
-		acc += l;
-	}
-	return q[0];
-}
-
 static void
 bbox(const Elem *e, double *x0, double *y0, double *x1, double *y1)
 {
@@ -1019,6 +1002,15 @@ relayout_one(Elem *e)
 	}
 }
 
+/* two arrows between the same shapes, both towards the centres: they run
+ * side by side. One bent by hand is out of the way: it does not count */
+static bool
+twin(const Elem *e, const Elem *s)
+{
+	return isline(s->kind) && !(s->bent && s->route == R_CURVE) && e->a && e->b && !e->pa && !e->pb && !s->pa && !s->pb &&
+	       ((s->a == e->a && s->b == e->b) || (s->a == e->b && s->b == e->a));
+}
+
 /* The path from arrows.h. false: free lines and arrows bent by hand, which
  * keep the code they have. */
 static bool
@@ -1036,9 +1028,7 @@ newroute(const Elem *e, Route *r)
 		bx = xrealloc(bx, (cap = nels + 64) * sizeof *bx);
 	for (int i = 0; i < nels; i++) {
 		const Elem *s = &els[i];
-		/* one bent by hand is out of the way: it does not count */
-		if (isline(s->kind) && !(s->bent && s->route == R_CURVE) && e->a && e->b && !e->pa && !e->pb && !s->pa && !s->pb &&
-		    ((s->a == e->a && s->b == e->b) || (s->a == e->b && s->b == e->a))) {
+		if (twin(e, s)) {
 			if (s == e)
 				k = twins;
 			twins++;
@@ -1097,9 +1087,9 @@ hit(const Elem *e, Pt p, double tol)
 			if (segdist(p, q[i], q[i + 1]) <= tol + e->width / 2.0)
 				return true;
 		if (*e->text) {
-			Pt m = pathmid(q, n);
-			if (fabs(p.x - m.x) < e->fsize * 2 && fabs(p.y - m.y) < e->fsize)
-				return true;
+			double x, y, w, h;
+			labelbox(e, &x, &y, &w, &h);
+			return p.x > x - 4 && p.x < x + w + 4 && p.y > y && p.y < y + h;
 		}
 		return false;
 	case K_PEN:
@@ -1229,6 +1219,78 @@ lsize(PangoLayout *l, double *w, double *h)
 	*h = (double)ih / PANGO_SCALE;
 }
 
+/* any arrow or line as a Route, for its label */
+static void
+pathof(const Elem *e, Route *r)
+{
+	if (newroute(e, r))
+		return;
+	r->nf = linepath(e, r->f);
+	r->kind = e->route == R_ELBOW ? ELBOW : CURVED;
+	r->len = 0;
+	for (int i = 0; i + 1 < r->nf; i++)
+		r->len += dist(r->f[i], r->f[i + 1]);
+}
+
+/* The label of an arrow or line. true: it is on the line, which is cut
+ * under it; false: beside it. Of arrows side by side the outer ones have
+ * theirs on the outside if there is no room between the lines, and the ones
+ * in the middle have theirs one after another. */
+static bool
+labelbox(const Elem *e, double *x, double *y, double *w, double *h)
+{
+	PangoLayout *l = elayout(mcr, e);
+	const Elem *prev = NULL, *next = NULL, *o;
+	int k = -1, n = 0;
+	bool on, bent = e->bent && e->route == R_CURVE;
+	double room, need, ow, oh, s;
+	Route r;
+	Pt c, d, oc, od;
+
+	lsize(l, w, h);
+	g_object_unref(l);
+	pathof(e, &r);
+	for (int i = 0; i < nels && !bent; i++) {
+		if (!twin(e, &els[i]))
+			continue;
+		if (&els[i] == e)
+			k = n;
+		else if (k < 0)
+			prev = &els[i];
+		else if (!next)
+			next = &els[i];
+		n++;
+	}
+	if (n < 2) {
+		on = labelpos(&r, *w, *h, &c);
+	} else if (prev && next) {
+		s = (double)k / (n - 1);
+		labelspot(&r, e->a < e->b ? s : 1 - s, &c, &d);
+		on = true;
+	} else {
+		o = prev ? prev : next;
+		room = labelspot(&r, 0.5, &c, &d);
+		pathof(o, &r);
+		labelspot(&r, 0.5, &oc, &od);
+		s = (c.y - oc.y) * d.x - (c.x - oc.x) * d.y; /* across the line, from the twin */
+		need = fabs(d.y) * *w / 2 + fabs(d.x) * *h / 2;
+		on = room >= fabs(d.x) * *w + fabs(d.y) * *h + 50;
+		if (*o->text) {
+			l = elayout(mcr, o);
+			lsize(l, &ow, &oh);
+			g_object_unref(l);
+			on = on && fabs(s) >= need + fabs(d.y) * ow / 2 + fabs(d.x) * oh / 2 + 2;
+		} else {
+			on = on && fabs(s) >= need + 4;
+		}
+		if (!on)
+			c = along(c, P(-d.y, d.x), (s < 0 ? -1 : 1) * (need + 6));
+	}
+	*x = c.x - *w / 2;
+	*y = c.y - *h / 2;
+	return on;
+}
+
 static void
 lorigin(PangoLayout *l, const Elem *e, double *x, double *y)
 {
@@ -1238,10 +1300,7 @@ lorigin(PangoLayout *l, const Elem *e, double *x, double *y)
 		*x = e->x + label_pad;
 		*y = e->y + (e->h - lh) / 2;
 	} else if (isline(e->kind)) {
-		Pt q[LINEPTS], m;
-		m = pathmid(q, linepath(e, q));
-		*x = m.x - lw / 2;
-		*y = m.y - lh / 2;
+		labelbox(e, x, y, &lw, &lh);
 	} else {
 		*x = e->x;
 		*y = e->y;
@@ -2069,18 +2128,12 @@ drawtext(cairo_t *cr, const Elem *e)
 {
 	bool editing = !exporting && e->id == edit_id;
 	PangoLayout *l;
-	double x, y, lw, lh;
+	double x, y;
 
 	if (!*e->text && !editing)
 		return;
 	l = elayout(cr, e);
 	lorigin(l, e, &x, &y);
-	lsize(l, &lw, &lh);
-	if (isline(e->kind)) {
-		ink(cr, C_BG, 1);
-		cairo_rectangle(cr, x - 4, y, lw + 8, lh);
-		cairo_fill(cr);
-	}
 	ink(cr, C_INK0 + e->stroke, 1);
 	cairo_move_to(cr, x, y);
 	pango_cairo_show_layout(cr, l);
@@ -2127,6 +2180,29 @@ penpath(cairo_t *cr, const Elem *e)
 	cairo_line_to(cr, p[e->npt - 1].x, p[e->npt - 1].y);
 }
 
+/* a hole in the line for the label, not a patch of background colour: what
+ * is behind it stays. The label of a twin may be over this line too */
+static void
+cutlabels(cairo_t *cr, const Elem *e)
+{
+	for (int i = 0; i < nels; i++) {
+		const Elem *s = &els[i];
+		double x, y, w, h, x0, y0, x1, y1;
+		if (s != e && (!twin(e, s) || (e->bent && e->route == R_CURVE)))
+			continue;
+		if (!*s->text && (exporting || s->id != edit_id))
+			continue;
+		if (!labelbox(s, &x, &y, &w, &h) && s == e)
+			continue; /* beside its line */
+		cairo_clip_extents(cr, &x0, &y0, &x1, &y1);
+		cairo_new_path(cr);
+		cairo_rectangle(cr, x0, y0, x1 - x0, y1 - y0);
+		cairo_rectangle(cr, x - 4, y, w + 8, h);
+		cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+		cairo_clip(cr);
+	}
+}
+
 static void
 drawelem(cairo_t *cr, const Elem *e)
 {
@@ -2157,6 +2233,8 @@ drawelem(cairo_t *cr, const Elem *e)
 	case K_ARROW:
 	case K_LINE:
 		n = linepath(e, q);
+		cairo_save(cr);
+		cutlabels(cr, e);
 		ink(cr, c, 1);
 		cairo_new_path(cr);
 		if (e->route == R_CURVE && !(newroute(e, &rt) && rt.kind == ELBOW)) {
@@ -2173,6 +2251,7 @@ drawelem(cairo_t *cr, const Elem *e)
 		cairo_stroke(cr);
 		if (e->kind == K_ARROW)
 			arrowhead(cr, e, q[n - 2], q[n - 1]);
+		cairo_restore(cr);
 		drawtext(cr, e);
 		break;
 	case K_PEN:
@@ -2282,6 +2361,12 @@ drawselection(cairo_t *cr)
 		if (!e->sel)
 			continue;
 		bbox(e, &x0, &y0, &x1, &y1);
+		if (isline(e->kind) && e->id == edit_id) {
+			/* the box of a level arrow is a line through the text */
+			labelbox(e, &x0, &y0, &x1, &y1);
+			x1 += x0;
+			y1 += y0;
+		}
 		a = w2s(P(x0, y0));
 		b = w2s(P(x1, y1));
 		if (!isline(e->kind) || ns > 1 || e->id == edit_id) {
@@ -2516,6 +2601,13 @@ exportto(const char *path, bool onlysel)
 		y0 = MIN(y0, b);
 		x1 = MAX(x1, c);
 		y1 = MAX(y1, d);
+		if (isline(els[i].kind) && *els[i].text) { /* it may stick out */
+			labelbox(&els[i], &a, &b, &c, &d);
+			x0 = MIN(x0, a);
+			y0 = MIN(y0, b);
+			x1 = MAX(x1, a + c);
+			y1 = MAX(y1, b + d);
+		}
 	}
 	if (x0 > x1)
 		return "nothing to export";

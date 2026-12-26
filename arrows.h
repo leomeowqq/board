@@ -523,25 +523,34 @@ at(const Route *r, double t, Pt *tan)
 	return r->f[0];
 }
 
-/* Where the label w x h goes: the middle; on an elbow the middle of the
- * longest segment. True: on the line, which is cut under it. False: beside
- * it, because the line is too short to spare that much. */
+/* the place for a label at t (0..1): of the length, on an elbow of the
+ * longest segment. d: the direction there. How much line there is for it */
+static inline double
+labelspot(const Route *r, double t, Pt *c, Pt *d)
+{
+	double big = 0, l;
+	*c = at(r, t, d);
+	if (r->kind != ELBOW)
+		return r->len;
+	for (int i = 0; i + 1 < r->nf; i++)
+		if ((l = dist(r->f[i], r->f[i + 1])) > big + 1) {
+			big = l;
+			*c = lerp(r->f[i], r->f[i + 1], t);
+			*d = P((r->f[i + 1].x - r->f[i].x) / l, (r->f[i + 1].y - r->f[i].y) / l);
+		}
+	return big;
+}
+
+/* Where the label w x h goes: the middle. True: on the line, which is cut
+ * under it. False: beside it, because the line is too short to spare that
+ * much. */
 static inline bool
 labelpos(const Route *r, double w, double h, Pt *c)
 {
 	Pt d, n;
-	double big = 0, l;
-	*c = at(r, 0.5, &d);
-	if (r->kind == ELBOW)
-		for (int i = 0; i + 1 < r->n; i++)
-			if ((l = dist(r->p[i], r->p[i + 1])) > big + 1) {
-				big = l;
-				*c = lerp(r->p[i], r->p[i + 1], 0.5);
-				d = P((r->p[i + 1].x - r->p[i].x) / l, (r->p[i + 1].y - r->p[i].y) / l);
-			}
-	if ((r->kind == ELBOW ? big : r->len) >= fabs(d.x) * w + fabs(d.y) * h + 50)
+	if (labelspot(r, 0.5, c, &d) >= fabs(d.x) * w + fabs(d.y) * h + 50)
 		return true;
-	n = d.x < 0 || (d.x == 0 && d.y > 0) ? P(-d.y, d.x) : P(d.y, -d.x); /* above, or on the right */
+	n = d.x < 0 || (d.x == 0 && d.y < 0) ? P(-d.y, d.x) : P(d.y, -d.x); /* above, or on the right */
 	*c = along(*c, n, fabs(n.x) * w / 2 + fabs(n.y) * h / 2 + 6);
 	return false;
 }
