@@ -1036,7 +1036,8 @@ newroute(const Elem *e, Route *r)
 		bx = xrealloc(bx, (cap = nels + 64) * sizeof *bx);
 	for (int i = 0; i < nels; i++) {
 		const Elem *s = &els[i];
-		if (isline(s->kind) && e->a && e->b && !e->pa && !e->pb && !s->pa && !s->pb &&
+		/* one bent by hand is out of the way: it does not count */
+		if (isline(s->kind) && !(s->bent && s->route == R_CURVE) && e->a && e->b && !e->pa && !e->pb && !s->pa && !s->pb &&
 		    ((s->a == e->a && s->b == e->b) || (s->a == e->b && s->b == e->a))) {
 			if (s == e)
 				k = twins;
@@ -3529,7 +3530,7 @@ motion(void)
 		e->bs = ((p.y - a.y) * dx - (p.x - a.x) * dy) / l2;
 		e->bent = true;
 		e->route = R_CURVE;
-		relayout_one(e);
+		relayout(); /* its twins too: they take the free place */
 		drag.changed = true;
 		break;
 	}
@@ -3644,12 +3645,27 @@ release_left(void)
 		if (!drag.changed || !e)
 			break;
 		{
-			/* dropped back on the straight line: a straight arrow, as in Freeform */
-			Pt a, b;
+			/* dropped back on the line: a straight arrow, as in Freeform.
+			 * The line is the one between the centres, or where the
+			 * straight arrow would run now (level, beside its twin); the
+			 * middle of the curve that was not bent yet counts too */
+			Pt a, b, t = bendpt(e);
+			bool back;
+			double x, y;
 			chord(e, &a, &b);
-			if (fabs(e->bs) * dist(a, b) * zoom < 6) {
-				e->bent = false;
-				e->route = R_STRAIGHT;
+			back = fabs(e->bs) * dist(a, b) * zoom < 6;
+			e->bent = false;
+			relayout();
+			handle_pos(e, 12, &x, &y);
+			a = s2w(x, y);
+			back = back || dist(a, t) * zoom < 6;
+			e->route = R_STRAIGHT;
+			relayout();
+			a = e->pt[0];
+			b = e->pt[1];
+			if (!back && fabs((t.x - a.x) * (b.y - a.y) - (t.y - a.y) * (b.x - a.x)) * zoom >= 6 * dist(a, b)) {
+				e->bent = true;
+				e->route = R_CURVE;
 			}
 		}
 		relayout();
