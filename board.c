@@ -64,6 +64,9 @@ enum { K_RECT, K_ELLIPSE, K_DIAMOND, K_ARROW, K_LINE, K_PEN, K_TEXT, NKINDS };
 #define NINKS 8
 #define FILL_PANEL NINKS /* fill: -1 none, 0..7 tinted ink, 8 opaque panel */
 #define NAME_MAX_LEN 64 /* bytes in a name */
+#define NDOTS 16        /* the most points an arrow can stick to on one shape (see dots) */
+#define LINEPTS 33      /* the most points of an arrow's path: a curve is drawn through 33 */
+enum { R_STRAIGHT, R_ELBOW, R_CURVE }; /* how an arrow runs: straight, right angles, curved */
 enum { C_BG, C_PANEL, C_BORDER, C_DIM, C_TEXT, C_BRIGHT, C_ACCENT, C_INK0, NCOLORS = C_INK0 + NINKS };
 
 typedef union { int i; double f; } Arg;
@@ -78,7 +81,7 @@ static void settool(const Arg *);
 static void setink(const Arg *);
 static void cyclefill(const Arg *);
 static void cycledash(const Arg *);
-static void toggleelbow(const Arg *);
+static void cycleroute(const Arg *);
 static void strokewidth(const Arg *);
 static void fontsize(const Arg *);
 static void togglegrid(const Arg *);
@@ -115,9 +118,10 @@ typedef struct { double x, y; } Pt;
 
 typedef struct {
 	int id, kind;
-	int stroke, fill, width, dash, elbow;
+	int stroke, fill, width, dash, route; /* route: R_STRAIGHT, R_ELBOW, R_CURVE */
 	double fsize;
 	int a, b;           /* line/arrow ends stuck to these elements, 0 = free */
+	int pa, pb;         /* which dot of a and b (1.., see dots), 0 = towards the centre */
 	double x, y, w, h;  /* shapes and text (text: measured) */
 	Pt *pt;             /* lines, arrows: 2 points; pen: many */
 	int npt, cap;
@@ -148,12 +152,13 @@ static cairo_t *mcr; /* for measuring text */
 static double ox, oy, zoom = 1;
 static int win_w = 1200, win_h = 800, scale = 1;
 static int tool = T_SELECT;
-static int cur_ink, cur_fill = -1, cur_wi, cur_dash, cur_elbow, cur_fi;
+static int cur_ink, cur_fill = -1, cur_wi, cur_dash, cur_route, cur_fi;
 static bool grid_on, help_on, exporting, fitted;
 static int edit_id;
 static size_t caret;
 static char *edit_before;
-static int hover_bind;
+static int hover_bind;   /* the shape an arrow would stick to, lit up */
+static int hover_dot = -1; /* its dot the arrow would take, 0: the centre, -1: none */
 static char toast[256];
 static long long toast_until;
 static double mx, my;
@@ -491,7 +496,7 @@ newelem(int kind)
 	e->fill = isshape(kind) ? cur_fill : -1;
 	e->width = widths[cur_wi];
 	e->dash = kind == K_PEN || kind == K_TEXT ? 0 : cur_dash;
-	e->elbow = cur_elbow;
+	e->route = cur_route;
 	e->fsize = fsizes[cur_fi];
 	e->text = xstrdup("");
 	if (isshape(kind) || kind == K_TEXT) {
@@ -571,33 +576,260 @@ selnone(void)
 static Elem *byid(int id);
 static Pt center(const Elem *e);
 
-/* the points an arrow or line is drawn through; a right-angle one runs
- * along the axis its stuck ends leave by (see sidept) */
-static int
-linepath(const Elem *e, Pt q[4])
+static Pt
+unit(Pt v)
 {
-	Pt a = e->pt[0], b = e->pt[1], ca, cb;
-	const Elem *A, *B;
-	q[0] = a;
-	if (!e->elbow) {
+	double l = hypot(v.x, v.y);
+	return l < 1e-9 ? P(0, 0) : P(v.x / l, v.y / l);
+}
+
+/*
+ * The dots an arrow can stick to, numbered from 1 in the file, and the way
+ * each faces (out of the shape, an arrow leaves along it). Rectangles:
+ * the corners and three on each side, so that several arrows can come in
+ * and go out of one side side by side; clockwise from the top left.
+ * Diamonds: the corners and the middle of each side; ellipses: every
+ * eighth of the way round; both clockwise from the top. Text: the middle
+ * of each side.
+ */
+static int
+dots(const Elem *s, Pt *p, Pt *n)
+{
+	double x = s->x, y = s->y, w = s->w, h = s->h, cx = x + w / 2, cy = y + h / 2;
+	int k = 0;
+
+	if (s->kind == K_RECT) {
+		Pt c[4] = { P(x, y), P(x + w, y), P(x + w, y + h), P(x, y + h) };
+		Pt out[4] = { P(0, -1), P(1, 0), P(0, 1), P(-1, 0) };
+		for (int i = 0; i < 4; i++) {
+			Pt a = c[i], b = c[(i + 1) % 4], before = out[(i + 3) % 4];
+			/* the corner, then a quarter, a half, three quarters along */
+			for (int j = 0; j < 4; j++) {
+				p[k] = P(a.x + (b.x - a.x) * j / 4, a.y + (b.y - a.y) * j / 4);
+				n[k] = j ? out[i] : unit(P(out[i].x + before.x, out[i].y + before.y));
+				k++;
+			}
+		}
+	} else if (s->kind == K_DIAMOND) {
+		Pt c[4] = { P(cx, y), P(x + w, cy), P(cx, y + h), P(x, cy) };
+		Pt out[4] = { P(0, -1), P(1, 0), P(0, 1), P(-1, 0) };
+		for (int i = 0; i < 4; i++) {
+			Pt a = c[i], b = c[(i + 1) % 4];
+			p[k] = a;
+			n[k++] = out[i];
+			p[k] = P((a.x + b.x) / 2, (a.y + b.y) / 2);
+			n[k++] = unit(P(b.y - a.y, a.x - b.x)); /* across the side, outwards */
+		}
+	} else if (s->kind == K_ELLIPSE) {
+		for (int i = 0; i < 8; i++) {
+			double t = -M_PI / 2 + i * M_PI / 4;
+			p[k] = P(cx + w / 2 * cos(t), cy + h / 2 * sin(t));
+			n[k++] = unit(P(cos(t) / MAX(w, 1), sin(t) / MAX(h, 1)));
+		}
+	} else if (s->kind == K_TEXT) {
+		Pt m[4] = { P(cx, y), P(x + w, cy), P(cx, y + h), P(x, cy) };
+		Pt out[4] = { P(0, -1), P(1, 0), P(0, 1), P(-1, 0) };
+		for (int i = 0; i < 4; i++) {
+			p[k] = m[i];
+			n[k++] = out[i];
+		}
+	}
+	return k;
+}
+
+/* dot k (from 1) of s and the way it faces; 0 or one s has not: the centre */
+static Pt
+dot(const Elem *s, int k, Pt *n)
+{
+	Pt p[NDOTS], nn[NDOTS];
+	int cnt = dots(s, p, nn);
+	if (k < 1 || k > cnt) {
+		if (n)
+			*n = P(0, 0);
+		return center(s);
+	}
+	if (n)
+		*n = nn[k - 1];
+	return p[k - 1];
+}
+
+/* where the path leaves end k (0: a, 1: b) of e and which way: out of the
+ * shape it sticks to; a free end has no way, (0,0) */
+static Pt
+endway(const Elem *e, int k, Pt *at)
+{
+	const Elem *s = byid(k ? e->b : e->a);
+	int d = k ? e->pb : e->pa;
+	Pt n, c;
+	*at = e->pt[k];
+	if (!s)
+		return P(0, 0);
+	if (d) {
+		dot(s, d, &n);
+		return n;
+	}
+	c = center(s);
+	return unit(P(e->pt[k].x - c.x, e->pt[k].y - c.y));
+}
+
+/* a right-angle path runs along x or y: the axis of the way n, or for a
+ * slanting one (a corner) the axis that goes more towards the other end;
+ * a free end goes towards the other end */
+static Pt
+axisway(Pt n, Pt from, Pt to)
+{
+	Pt d = P(to.x - from.x, to.y - from.y);
+	double sx = n.x > 0 ? 1 : -1, sy = n.y > 0 ? 1 : -1;
+	if (n.x == 0 && n.y == 0)
+		return fabs(d.x) >= fabs(d.y) ? P(d.x >= 0 ? 1 : -1, 0) : P(0, d.y >= 0 ? 1 : -1);
+	if (fabs(n.x) > 0.92)
+		return P(sx, 0);
+	if (fabs(n.y) > 0.92)
+		return P(0, sy);
+	return d.x * sx >= d.y * sy ? P(sx, 0) : P(0, sy);
+}
+
+/*
+ * A right-angle path from a, leaving along u, to b, which it reaches
+ * coming along -v (u and v point out of the shapes, along x or y). ma and
+ * mb: how far it first goes straight out of each shape.
+ */
+static int
+elbowroute(Pt a, Pt u, double ma, Pt b, Pt v, double mb, Pt *q)
+{
+	Pt sa = P(a.x + u.x * ma, a.y + u.y * ma), sb = P(b.x + v.x * mb, b.y + v.y * mb);
+	int n = 0;
+
+	q[n++] = a;
+	if (u.x != 0 && v.x != 0) {
+		if ((b.x - a.x) * u.x > 0 && (a.x - b.x) * v.x > 0) {
+			/* facing each other: turn half way */
+			double m = (a.x + b.x) / 2;
+			q[n++] = P(m, a.y);
+			q[n++] = P(m, b.y);
+		} else if (u.x == v.x) {
+			/* both out the same side: round the outer one */
+			double x = u.x > 0 ? MAX(sa.x, sb.x) : MIN(sa.x, sb.x);
+			q[n++] = P(x, a.y);
+			q[n++] = P(x, b.y);
+		} else {
+			/* back to back: out of each, across half way between */
+			double m = (a.y + b.y) / 2;
+			q[n++] = sa;
+			q[n++] = P(sa.x, m);
+			q[n++] = P(sb.x, m);
+			q[n++] = sb;
+		}
+	} else if (u.y != 0 && v.y != 0) {
+		if ((b.y - a.y) * u.y > 0 && (a.y - b.y) * v.y > 0) {
+			double m = (a.y + b.y) / 2;
+			q[n++] = P(a.x, m);
+			q[n++] = P(b.x, m);
+		} else if (u.y == v.y) {
+			double y = u.y > 0 ? MAX(sa.y, sb.y) : MIN(sa.y, sb.y);
+			q[n++] = P(a.x, y);
+			q[n++] = P(b.x, y);
+		} else {
+			double m = (a.x + b.x) / 2;
+			q[n++] = sa;
+			q[n++] = P(m, sa.y);
+			q[n++] = P(m, sb.y);
+			q[n++] = sb;
+		}
+	} else if (u.x != 0) {
+		/* out sideways, in from above or below: one corner if it lies
+		 * ahead of both ends, else out of each and across */
+		Pt c = P(b.x, a.y);
+		if ((c.x - a.x) * u.x > 0 && (c.y - b.y) * v.y > 0) {
+			q[n++] = c;
+		} else {
+			q[n++] = sa;
+			q[n++] = P(sa.x, sb.y);
+			q[n++] = sb;
+		}
+	} else {
+		Pt c = P(a.x, b.y);
+		if ((c.y - a.y) * u.y > 0 && (c.x - b.x) * v.x > 0) {
+			q[n++] = c;
+		} else {
+			q[n++] = sa;
+			q[n++] = P(sb.x, sa.y);
+			q[n++] = sb;
+		}
+	}
+	q[n++] = b;
+
+	/* drop points that repeat or lie in the middle of a straight run */
+	{
+		int m = 0;
+		for (int i = 0; i < n; i++) {
+			if (m && dist(q[m - 1], q[i]) < 1e-6)
+				continue;
+			if (m >= 2 && ((fabs(q[m - 2].x - q[m - 1].x) < 1e-6 && fabs(q[m - 1].x - q[i].x) < 1e-6) ||
+			               (fabs(q[m - 2].y - q[m - 1].y) < 1e-6 && fabs(q[m - 1].y - q[i].y) < 1e-6)))
+				m--;
+			q[m++] = q[i];
+		}
+		if (m < 2)
+			q[m++] = q[0];
+		n = m;
+	}
+	return n;
+}
+
+/* a curved arrow: a Bezier that leaves each shape straight out of it and
+ * bends more the longer it is; c[0] and c[3] are the ends */
+static void
+curve(const Elem *e, Pt c[4])
+{
+	Pt u = endway(e, 0, &c[0]), v = endway(e, 1, &c[3]);
+	double k = MIN(dist(c[0], c[3]) * 0.45, 240);
+	c[1] = P(c[0].x + u.x * k, c[0].y + u.y * k);
+	c[2] = P(c[3].x + v.x * k, c[3].y + v.y * k);
+}
+
+/* the points an arrow or line is drawn through (at most LINEPTS) */
+static int
+linepath(const Elem *e, Pt *q)
+{
+	Pt a, b, u, v, c[4];
+	const Elem *A = byid(e->a), *B = byid(e->b);
+
+	if (e->route == R_CURVE) {
+		curve(e, c);
+		for (int i = 0; i < LINEPTS; i++) {
+			double t = (double)i / (LINEPTS - 1), s = 1 - t;
+			q[i] = P(s * s * s * c[0].x + 3 * s * s * t * c[1].x + 3 * s * t * t * c[2].x + t * t * t * c[3].x,
+			         s * s * s * c[0].y + 3 * s * s * t * c[1].y + 3 * s * t * t * c[2].y + t * t * t * c[3].y);
+		}
+		return LINEPTS;
+	}
+	u = endway(e, 0, &a);
+	v = endway(e, 1, &b);
+	if (e->route != R_ELBOW) {
+		q[0] = a;
 		q[1] = b;
 		return 2;
 	}
-	A = byid(e->a);
-	B = byid(e->b);
-	ca = A ? center(A) : a;
-	cb = B ? center(B) : b;
-	if (fabs(cb.x - ca.x) >= fabs(cb.y - ca.y)) {
-		double m = (a.x + b.x) / 2;
-		q[1] = P(m, a.y);
-		q[2] = P(m, b.y);
-	} else {
-		double m = (a.y + b.y) / 2;
-		q[1] = P(a.x, m);
-		q[2] = P(b.x, m);
+	u = axisway(u, a, b);
+	v = axisway(v, b, a);
+	/* from a corner dot the path leaves along one axis, the gap too */
+	if (A && e->pa) {
+		Pt d = dot(A, e->pa, NULL);
+		a = P(d.x + u.x * arrow_gap, d.y + u.y * arrow_gap);
 	}
-	q[3] = b;
-	return 4;
+	if (B && e->pb) {
+		Pt d = dot(B, e->pb, NULL);
+		b = P(d.x + v.x * arrow_gap, d.y + v.y * arrow_gap);
+	}
+	return elbowroute(a, u, A ? elbow_out : 0, b, v, B ? elbow_out : 0, q);
+}
+
+static int
+ndots(const Elem *s)
+{
+	Pt p[NDOTS], n[NDOTS];
+	return dots(s, p, n);
 }
 
 static Pt
@@ -621,7 +853,21 @@ pathmid(const Pt *q, int n)
 static void
 bbox(const Elem *e, double *x0, double *y0, double *x1, double *y1)
 {
-	if (e->kind == K_PEN || isline(e->kind)) {
+	if (isline(e->kind)) {
+		/* the path, with the bends of curved and right-angle arrows */
+		Pt q[LINEPTS];
+		int n = linepath(e, q);
+		*x0 = *y0 = INFINITY;
+		*x1 = *y1 = -INFINITY;
+		for (int i = 0; i < n; i++) {
+			*x0 = MIN(*x0, q[i].x);
+			*y0 = MIN(*y0, q[i].y);
+			*x1 = MAX(*x1, q[i].x);
+			*y1 = MAX(*y1, q[i].y);
+		}
+		return;
+	}
+	if (e->kind == K_PEN) {
 		*x0 = *y0 = INFINITY;
 		*x1 = *y1 = -INFINITY;
 		for (int i = 0; i < e->npt; i++) {
@@ -684,7 +930,7 @@ static void
 relayout_one(Elem *e)
 {
 	Elem *A, *B;
-	Pt ta, tb;
+	Pt ta, tb, n;
 	if (!isline(e->kind) || e->npt < 2)
 		return;
 	if (e->a == e->b)
@@ -695,12 +941,25 @@ relayout_one(Elem *e)
 		A = NULL, e->a = 0;
 	if (B && !bindable(B))
 		B = NULL, e->b = 0;
-	ta = B ? center(B) : e->pt[1];
-	tb = A ? center(A) : e->pt[0];
-	if (A)
-		e->pt[0] = e->elbow ? sidept(A, ta, arrow_gap) : edgept(A, ta, arrow_gap);
-	if (B)
-		e->pt[1] = e->elbow ? sidept(B, tb, arrow_gap) : edgept(B, tb, arrow_gap);
+	if (!A)
+		e->pa = 0; /* a dot of nothing */
+	if (!B)
+		e->pb = 0;
+	/* an end towards the centre aims at the other end's dot, or centre */
+	ta = B ? dot(B, e->pb, NULL) : e->pt[1];
+	tb = A ? dot(A, e->pa, NULL) : e->pt[0];
+	if (A && e->pa) {
+		Pt d = dot(A, e->pa, &n);
+		e->pt[0] = P(d.x + n.x * arrow_gap, d.y + n.y * arrow_gap);
+	} else if (A) {
+		e->pt[0] = e->route == R_ELBOW ? sidept(A, ta, arrow_gap) : edgept(A, ta, arrow_gap);
+	}
+	if (B && e->pb) {
+		Pt d = dot(B, e->pb, &n);
+		e->pt[1] = P(d.x + n.x * arrow_gap, d.y + n.y * arrow_gap);
+	} else if (B) {
+		e->pt[1] = e->route == R_ELBOW ? sidept(B, tb, arrow_gap) : edgept(B, tb, arrow_gap);
+	}
 }
 
 static void
@@ -713,7 +972,7 @@ relayout(void)
 static bool
 hit(const Elem *e, Pt p, double tol)
 {
-	Pt c = center(e), q[4];
+	Pt c = center(e), q[LINEPTS];
 	double u, v;
 	int n;
 
@@ -766,6 +1025,73 @@ topmost(Pt p, bool onlybindable, int exclude)
 	return 0;
 }
 
+/* the dot of s within dot_px of p (from 1), or 0 */
+static int
+near_dot(const Elem *s, Pt p)
+{
+	Pt d[NDOTS], n[NDOTS];
+	int cnt = dots(s, d, n), best = 0;
+	double bd = dot_px / zoom;
+	for (int i = 0; i < cnt; i++)
+		if (dist(p, d[i]) <= bd) {
+			bd = dist(p, d[i]);
+			best = i + 1;
+		}
+	return best;
+}
+
+/*
+ * Where an arrow end at p sticks to s: a dot near the pointer; inside,
+ * the middle of the shape means towards its centre (0), elsewhere the
+ * nearest dot. -1: p is not on s.
+ */
+static int
+stick(const Elem *s, Pt p)
+{
+	Pt d[NDOTS], n[NDOTS], c = center(s);
+	int cnt = dots(s, d, n), best = 0;
+	double bd = INFINITY, u, v;
+	bool middle;
+	if ((best = near_dot(s, p)))
+		return best;
+	if (!hit(s, p, hit_px / zoom))
+		return -1;
+	u = (p.x - c.x) / MAX(s->w / 2, 1);
+	v = (p.y - c.y) / MAX(s->h / 2, 1);
+	if (s->kind == K_ELLIPSE)
+		middle = u * u + v * v < 0.25;
+	else if (s->kind == K_DIAMOND)
+		middle = fabs(u) + fabs(v) < 0.5;
+	else
+		middle = fabs(u) < 0.5 && fabs(v) < 0.5;
+	if (middle)
+		return 0;
+	for (int i = 0; i < cnt; i++)
+		if (dist(p, d[i]) < bd) {
+			bd = dist(p, d[i]);
+			best = i + 1;
+		}
+	return best;
+}
+
+/* the shape an arrow end at p sticks to, the top one first, and its dot
+ * in *k (see stick); 0: none. Alt: an end that sticks to nothing */
+static int
+bind_at(Pt p, int exclude, int *k)
+{
+	*k = 0;
+	if (mods_now & ALT)
+		return 0;
+	for (int i = nels - 1; i >= 0; i--) {
+		if (els[i].id == exclude || !bindable(&els[i]))
+			continue;
+		if ((*k = stick(&els[i], p)) >= 0)
+			return els[i].id;
+	}
+	*k = 0;
+	return 0;
+}
+
 /* ---------------------------------------------------------------- text */
 
 static PangoLayout *
@@ -811,7 +1137,7 @@ lorigin(PangoLayout *l, const Elem *e, double *x, double *y)
 		*x = e->x + label_pad;
 		*y = e->y + (e->h - lh) / 2;
 	} else if (isline(e->kind)) {
-		Pt q[4], m;
+		Pt q[LINEPTS], m;
 		m = pathmid(q, linepath(e, q));
 		*x = m.x - lw / 2;
 		*y = m.y - lh / 2;
@@ -897,9 +1223,11 @@ serialize(bool onlysel)
 			for (int k = 0; k < 2; k++) {
 				const Elem *t = byid(k ? e->b : e->a);
 				fputs(k ? " -> " : " ", f);
-				if (t && t->name && (!onlysel || t->sel))
+				if (t && t->name && (!onlysel || t->sel)) {
 					fputs(t->name, f);
-				else
+					if (k ? e->pb : e->pa)
+						fprintf(f, ":%d", k ? e->pb : e->pa); /* the dot */
+				} else
 					putpair(f, e->pt[k].x, ',', e->pt[k].y);
 			}
 		if (*e->text || e->kind == K_TEXT) {
@@ -928,8 +1256,10 @@ serialize(bool onlysel)
 		}
 		if (e->dash)
 			fputs(e->dash == 1 ? " dashed" : " dotted", f);
-		if (e->elbow && isline(e->kind))
+		if (e->route == R_ELBOW && isline(e->kind))
 			fputs(" elbow", f);
+		if (e->route == R_CURVE && isline(e->kind))
+			fputs(" curved", f);
 		if (e->kind == K_PEN) {
 			fputs(" path", f);
 			for (int j = 0; j < e->npt; j++) {
@@ -953,7 +1283,7 @@ static bool
 isname(const char *s)
 {
 	static const char *words[] = {
-		"at", "size", "ink", "fill", "width", "font", "dashed", "dotted", "elbow", "path", "panel",
+		"at", "size", "ink", "fill", "width", "font", "dashed", "dotted", "elbow", "curved", "path", "panel",
 	};
 	if ((!g_unichar_isalpha(g_utf8_get_char(s)) && *s != '_') || strlen(s) > NAME_MAX_LEN)
 		return false;
@@ -1038,14 +1368,23 @@ pair(const char *s, char sep, double lo, double *a, double *b)
 }
 
 static bool
-endpoint(Elem *e, const char *w, char **name)
+endpoint(Elem *e, char *w, char **name, int *dot)
 {
 	Pt p = { 0, 0 };
+	char *colon;
+	double v;
 	if (!w)
 		return false;
+	/* name:N, the N-th dot of that shape */
+	if ((colon = strrchr(w, ':'))) {
+		*colon = 0;
+		if (!isname(w) || !whole(colon + 1, 1, NDOTS, &v))
+			return false;
+		*dot = (int)v;
+	}
 	if (isname(w))
 		*name = xstrdup(w);
-	else if (!pair(w, ',', -1e7, &p.x, &p.y))
+	else if (colon || !pair(w, ',', -1e7, &p.x, &p.y))
 		return false;
 	addpt(e, p);
 	return true;
@@ -1075,16 +1414,16 @@ readline2(char *p, int line)
 	e = newelem(kind);
 	e->line = line;
 	e->autoname = false;
-	e->stroke = e->dash = e->elbow = 0;
+	e->stroke = e->dash = e->route = 0;
 	e->fill = -1;
 	e->width = FMT_WIDTH;
 	e->fsize = FMT_FONT;
 	e->w = FMT_W;
 	e->h = FMT_H;
 	if (isline(kind)) {
-		if (!endpoint(e, word(&p, &str), &e->na) || !(w = word(&p, &str)) || strcmp(w, "->") ||
-		    !endpoint(e, word(&p, &str), &e->nb))
-			return "expected: END -> END, where END is a name or x,y";
+		if (!endpoint(e, word(&p, &str), &e->na, &e->pa) || !(w = word(&p, &str)) || strcmp(w, "->") ||
+		    !endpoint(e, word(&p, &str), &e->nb, &e->pb))
+			return "expected: END -> END, where END is a name, name:DOT or x,y";
 		if (e->na && e->nb && !strcmp(e->na, e->nb))
 			return "both ends are at the same element";
 	}
@@ -1127,7 +1466,9 @@ readline2(char *p, int line)
 		} else if (!strcmp(w, "dotted")) {
 			e->dash = 2;
 		} else if (!strcmp(w, "elbow") && isline(kind)) {
-			e->elbow = 1;
+			e->route = R_ELBOW;
+		} else if (!strcmp(w, "curved") && isline(kind)) {
+			e->route = R_CURVE;
 		} else if (!strcmp(w, "path") && kind == K_PEN) {
 			Pt q;
 			while ((w = word(&p, &str))) {
@@ -1195,7 +1536,7 @@ readline1(char *line)
 	e->fill = clampi(num(&p), -1, FILL_PANEL);
 	e->width = clampi(num(&p), 1, 64);
 	e->dash = clampi(num(&p), 0, 2);
-	e->elbow = clampi(num(&p), 0, 1);
+	e->route = clampi(num(&p), 0, 1);
 	e->fsize = clampi(num(&p), 4, 1000);
 	e->a = clampi(num(&p), 0, INT_MAX);
 	e->b = clampi(num(&p), 0, INT_MAX);
@@ -1273,10 +1614,14 @@ parsedoc(const char *s, char *err, size_t errlen)
 		t = target(first, e, e->na, e->a);
 		if (e->na && !t)
 			bad = "no element with the name the arrow starts at";
+		else if (t && e->pa > ndots(t))
+			bad = "the element the arrow starts at has fewer dots";
 		e->a = t ? t->id : 0;
 		t = target(first, e, e->nb, e->b);
 		if (e->nb && !t)
 			bad = "no element with the name the arrow points at";
+		else if (t && e->pb > ndots(t))
+			bad = "the element the arrow points at has fewer dots";
 		e->b = t ? t->id : 0;
 	}
 	if (bad) {
@@ -1679,7 +2024,7 @@ static void
 drawelem(cairo_t *cr, const Elem *e)
 {
 	int c = C_INK0 + e->stroke, n;
-	Pt q[4];
+	Pt q[LINEPTS];
 
 	cairo_save(cr);
 	cairo_set_line_width(cr, e->width);
@@ -1706,9 +2051,17 @@ drawelem(cairo_t *cr, const Elem *e)
 		n = linepath(e, q);
 		ink(cr, c, 1);
 		cairo_new_path(cr);
-		cairo_move_to(cr, q[0].x, q[0].y);
-		for (int i = 1; i < n; i++)
-			cairo_line_to(cr, q[i].x, q[i].y);
+		if (e->route == R_CURVE) {
+			/* the real curve; q, its points, give the head its way */
+			Pt k[4];
+			curve(e, k);
+			cairo_move_to(cr, k[0].x, k[0].y);
+			cairo_curve_to(cr, k[1].x, k[1].y, k[2].x, k[2].y, k[3].x, k[3].y);
+		} else {
+			cairo_move_to(cr, q[0].x, q[0].y);
+			for (int i = 1; i < n; i++)
+				cairo_line_to(cr, q[i].x, q[i].y);
+		}
 		cairo_stroke(cr);
 		if (e->kind == K_ARROW)
 			arrowhead(cr, e, q[n - 2], q[n - 1]);
@@ -1981,7 +2334,9 @@ render(cairo_t *cr)
 		drawelem(cr, &els[i]);
 	if (hover_bind) {
 		Elem *h = byid(hover_bind);
-		if (h) {
+		if (h && (tool != T_SELECT || drag.mode != D_NONE)) {
+			/* the shape an arrow will stick to (not the selected one
+			 * whose dots show under the select tool) */
 			cairo_set_line_width(cr, 3 / zoom);
 			ink(cr, C_ACCENT, 0.6);
 			if (isshape(h->kind))
@@ -1989,6 +2344,30 @@ render(cairo_t *cr)
 			else
 				cairo_rectangle(cr, h->x - 4, h->y - 4, h->w + 8, h->h + 8);
 			cairo_stroke(cr);
+		}
+		if (h) {
+			/* its dots; the one the arrow takes is big and filled, and
+			 * the centre when it aims there */
+			Pt d[NDOTS], n[NDOTS], c = center(h);
+			int cnt = dots(h, d, n);
+			double r = 3.5 / zoom;
+			cairo_set_dash(cr, NULL, 0, 0);
+			cairo_set_line_width(cr, 1.5 / zoom);
+			for (int i = 0; i < cnt; i++) {
+				bool on = hover_dot == i + 1;
+				cairo_new_path(cr);
+				cairo_arc(cr, d[i].x, d[i].y, on ? r * 1.6 : r, 0, 2 * M_PI);
+				ink(cr, on ? C_ACCENT : C_BG, 1);
+				cairo_fill_preserve(cr);
+				ink(cr, C_ACCENT, 1);
+				cairo_stroke(cr);
+			}
+			if (hover_dot == 0) {
+				cairo_new_path(cr);
+				cairo_arc(cr, c.x, c.y, r * 1.6, 0, 2 * M_PI);
+				ink(cr, C_ACCENT, 1);
+				cairo_fill(cr);
+			}
 		}
 	}
 	cairo_restore(cr);
@@ -2084,6 +2463,7 @@ settool(const Arg *arg)
 {
 	tool = arg->i;
 	hover_bind = 0; /* the arrow tool's highlight */
+	hover_dot = -1;
 	if (tool != T_SELECT)
 		selnone();
 	redraw();
@@ -2151,20 +2531,24 @@ cycledash(const Arg *arg)
 		commit();
 }
 
+/* arrows: straight, curved, right angles, straight... */
 static void
-toggleelbow(const Arg *arg)
+cycleroute(const Arg *arg)
 {
+	static const char *names[] = { [R_STRAIGHT] = "straight", [R_ELBOW] = "right angles", [R_CURVE] = "curved" };
 	Elem *e = NULL;
+	int r;
 	(void)arg;
 	for (int i = 0; i < nels && !e; i++)
 		if (els[i].sel && isline(els[i].kind))
 			e = &els[i];
-	cur_elbow = !(e ? e->elbow : cur_elbow);
+	r = e ? e->route : cur_route;
+	cur_route = r == R_STRAIGHT ? R_CURVE : r == R_CURVE ? R_ELBOW : R_STRAIGHT;
 	for (int i = 0; i < nels; i++)
 		if (els[i].sel && isline(els[i].kind))
-			els[i].elbow = cur_elbow;
+			els[i].route = cur_route;
 	relayout();
-	notify("arrows: %s", cur_elbow ? "right angles" : "straight");
+	notify("arrows: %s", names[cur_route]);
 	if (e)
 		commit();
 }
@@ -2259,6 +2643,7 @@ escape(const Arg *arg)
 	else {
 		tool = T_SELECT;
 		hover_bind = 0; /* the arrow tool's highlight */
+		hover_dot = -1;
 	}
 	redraw();
 }
@@ -2735,8 +3120,8 @@ update_cursor(void)
 		c = "xterm";
 	else if (tool != T_SELECT)
 		c = "crosshair";
-	else if (handle_at(mx, my) >= 0)
-		c = "crosshair";
+	else if (handle_at(mx, my) >= 0 || hover_dot > 0)
+		c = "crosshair"; /* a handle, or a dot to pull an arrow from */
 	else if (topmost(s2w(mx, my), false, 0))
 		c = "fleur";
 	set_cursor(c);
@@ -2766,7 +3151,7 @@ press_left(uint32_t time)
 	Pt p = s2w(mx, my);
 	bool dbl = last_click_valid && time - last_click_time < 400 &&
 	           fabs(mx - last_click_x) < 5 && fabs(my - last_click_y) < 5;
-	int id, h;
+	int id, h, k;
 	Elem *e;
 	bool was_editing = edit_id != 0;
 
@@ -2825,9 +3210,9 @@ press_left(uint32_t time)
 			if (h >= 10) {
 				drag.mode = D_ENDPOINT;
 				if (h == 10)
-					e->a = 0;
+					e->a = e->pa = 0;
 				else
-					e->b = 0;
+					e->b = e->pb = 0;
 			} else {
 				drag.mode = D_RESIZE;
 				drag.anchor = P(h == 1 || h == 2 ? e->x : e->x + e->w, h >= 2 ? e->y : e->y + e->h);
@@ -2841,6 +3226,20 @@ press_left(uint32_t time)
 			else if (!id)
 				new_text_at(p);
 			return;
+		}
+		/* a dot of the selected shape: pull an arrow from it, as in Freeform */
+		if (nsel() == 1 && (e = firstsel()) && isshape(e->kind) && (k = near_dot(e, p))) {
+			int from = e->id;
+			selnone();
+			e = newelem(K_ARROW); /* may move els: from, not a pointer */
+			e->a = from;
+			e->pa = k;
+			addpt(e, p);
+			addpt(e, p);
+			relayout_one(e);
+			drag.id = e->id;
+			drag.mode = D_CREATE;
+			break;
 		}
 		if (id) {
 			e = byid(id);
@@ -2871,9 +3270,10 @@ press_left(uint32_t time)
 	case T_ARROW:
 	case T_LINE:
 		selnone();
-		id = topmost(p, true, 0);
+		id = bind_at(p, 0, &k);
 		e = newelem(tool == T_ARROW ? K_ARROW : K_LINE);
 		e->a = id;
+		e->pa = k;
 		/* no grid for arrow and line ends: 20 px jumps made them feel stuck */
 		addpt(e, p);
 		addpt(e, p);
@@ -2920,17 +3320,29 @@ motion(void)
 {
 	Pt p = s2w(mx, my), d, q;
 	Elem *e = drag.id ? byid(drag.id) : NULL;
-	int id;
+	int id, k;
 
 	switch (drag.mode) {
 	case D_NONE:
-		/* arrow and line tools: light up the shape the arrow will start from */
+		/* arrow and line tools: light up the shape and the dot the arrow
+		 * will start from; select tool: the dots of the selected shape,
+		 * to pull an arrow from */
 		id = 0;
-		if ((tool == T_ARROW || tool == T_LINE) && !space_held &&
-		    !in_rect(mx, my, tbpanel.x, tbpanel.y, tbpanel.w, tbpanel.h))
-			id = topmost(p, true, 0);
-		if (id != hover_bind) {
+		k = -1;
+		if (!space_held && !in_rect(mx, my, tbpanel.x, tbpanel.y, tbpanel.w, tbpanel.h)) {
+			Elem *s = firstsel();
+			if (tool == T_ARROW || tool == T_LINE) {
+				if (!(id = bind_at(p, 0, &k)))
+					k = -1;
+			} else if (tool == T_SELECT && nsel() == 1 && isshape(s->kind) &&
+			           hit(s, p, 3 * dot_px / zoom)) {
+				id = s->id;
+				k = handle_at(mx, my) >= 0 ? -1 : near_dot(s, p) ? near_dot(s, p) : -1;
+			}
+		}
+		if (id != hover_bind || k != hover_dot) {
 			hover_bind = id;
+			hover_dot = k;
 			redraw();
 		}
 		update_cursor();
@@ -2956,9 +3368,11 @@ motion(void)
 			e->h = MAX(fabs(q.y - drag.anchor.y), 1);
 			relayout();
 		} else {
-			id = topmost(p, true, e->a);
+			id = bind_at(p, e->a, &k);
 			e->b = id;
+			e->pb = k;
 			hover_bind = id;
+			hover_dot = id ? k : -1;
 			e->pt[1] = (mods_now & SHIFT) ? angle_snap(e->pt[0], p) : p; /* no grid, as at the start */
 			relayout_one(e);
 		}
@@ -2966,14 +3380,17 @@ motion(void)
 	case D_ENDPOINT:
 		if (!e)
 			break;
-		id = topmost(p, true, drag.handle == 10 ? e->b : e->a);
+		id = bind_at(p, drag.handle == 10 ? e->b : e->a, &k);
 		hover_bind = id;
+		hover_dot = id ? k : -1;
 		/* no grid, as when drawing */
 		if (drag.handle == 10) {
 			e->a = id;
+			e->pa = k;
 			e->pt[0] = p;
 		} else {
 			e->b = id;
+			e->pb = k;
 			e->pt[1] = p;
 		}
 		relayout_one(e);
@@ -3050,6 +3467,7 @@ release_left(void)
 	drag.mode = D_NONE;
 	drag.id = 0;
 	hover_bind = 0;
+	hover_dot = -1;
 	switch (mode) {
 	case D_CREATE:
 		if (!e)
@@ -3065,8 +3483,14 @@ release_left(void)
 			}
 			e->sel = true;
 		} else {
-			if (dist(e->pt[0], e->pt[1]) * zoom < 6 && !e->b) {
+			/* a click, not a drag: no arrow. One from a dot of the
+			 * selected shape leaves it selected, as the click found it */
+			if (!e->b && (hypot(mx - drag.sx, my - drag.sy) < 6 ||
+			              (byid(e->a) && hit(byid(e->a), e->pt[1], 0)))) { /* or back inside where it began */
+				int from = e->a;
 				delete_at((int)(e - els));
+				if (tool == T_SELECT && (e = byid(from)))
+					e->sel = true;
 				break;
 			}
 			e->sel = true;
@@ -3549,8 +3973,10 @@ ptr_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s)
 	(void)serial;
 	(void)s;
 	pointer_in = false;
-	if (drag.mode == D_NONE)
+	if (drag.mode == D_NONE) {
 		hover_bind = 0; /* the arrow tool's highlight */
+		hover_dot = -1;
+	}
 	redraw();
 }
 
@@ -3994,7 +4420,7 @@ main(int argc, char **argv)
 	loadcolors();
 	cur_wi = def_width;
 	cur_fi = def_fsize;
-	cur_elbow = def_elbow;
+	cur_route = def_route;
 	grid_on = grid_default;
 
 	canvas_fo = cairo_font_options_create();

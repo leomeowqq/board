@@ -24,9 +24,14 @@ as it was.
    or `v`). Double click: a box with its label. `Esc` when done.
 2. `Ctrl+→` (`↓ ← ↑`): the next box with an arrow from the previous one.
    Type its label, or keep pressing `Ctrl+arrows` for more boxes.
-3. `a` and drag from one shape to another: the arrow sticks to both.
+3. `a` and drag from one shape to another. Near a shape its dots show
+   up: the arrow sticks to the dot it is dropped on (a rectangle has 16,
+   so several arrows can go in and out of one side). Dropped in the middle
+   of a shape, it points at the centre. Or drag a dot of the selected
+   shape. `Alt`: an arrow that sticks to nothing.
    Double click on an arrow: a label on it.
-4. `b` on selected arrows: right angles. `d`: a diamond for conditions.
+4. `b` on selected arrows: straight, curved, right angles. `d`: a diamond
+   for conditions.
 5. `Ctrl+e`: PNG next to the file, `Ctrl+Shift+e`: SVG, `Ctrl+p`: PDF.
    If something is selected, only that is exported.
 
@@ -44,9 +49,14 @@ text title "Request" at 100,60 font 32
 
 - shapes `rect`, `ellipse`, `diamond`: `NAME "label" at X,Y size WxH`;
   `text NAME "words" at X,Y`; `arrow END -> END "label"`,
-  `line END -> END`, where an end is a name or `X,Y`; `pen path X,Y X,Y ...`;
+  `line END -> END`, where an end is a name, `NAME:DOT` or `X,Y`;
+  `pen path X,Y X,Y ...`;
 - then in any order: `ink 0..7`, `fill 0..7` or `fill panel` (shapes),
-  `width 1..64`, `font 4..1000`, `dashed`, `dotted`, `elbow` (arrows, lines);
+  `width 1..64`, `font 4..1000`, `dashed`, `dotted`, `elbow` or `curved`
+  (arrows, lines);
+- dots: a rectangle has 16, clockwise from the top left corner (corner, a
+  quarter, the middle, three quarters of each side); a diamond 8 and an
+  ellipse 8, clockwise from the top; text 4, the middles of its sides;
 - names: letters, digits, `_`, `-`, up to 64 bytes; labels take `\n`, `\t`,
   `\"`, `\\`.
 

@@ -40,7 +40,7 @@ static const int    widths[]      = { 1, 2, 4, 6 };            /* [ ] */
 static const double fsizes[]      = { 14, 18, 24, 32, 48, 64 }; /* < > */
 static const int    def_width     = 1;    /* index into widths */
 static const int    def_fsize     = 1;    /* index into fsizes */
-static const int    def_elbow     = 0;    /* new arrows: 1 = right angles */
+static const int    def_route     = R_STRAIGHT; /* new arrows: R_STRAIGHT, R_CURVE or R_ELBOW (right angles) */
 static const double corner_radius = 0;    /* rectangles */
 static const double fill_alpha    = 0.18; /* tinted fill */
 static const double grid_size     = 20;
@@ -49,6 +49,8 @@ static const double shape_w       = 160;  /* a click with a shape tool */
 static const double shape_h       = 80;
 static const double flow_gap      = 80;   /* Ctrl+arrow: space between boxes */
 static const double arrow_gap     = 6;    /* arrow end to the shape it points at */
+static const double elbow_out     = 24;   /* right-angle arrows go this far straight out of a shape */
+static const double dot_px        = 10;   /* how near a dot the pointer must be for an arrow to take it */
 static const double arrow_head    = 12;
 static const double label_pad     = 10;
 static const double hit_px        = 6;    /* how near the pointer must be */
@@ -89,7 +91,7 @@ static const Key keys[] = {
 	{ ALT,         XKB_KEY_8,            setink,       { .i = 7 } },
 	{ 0,           XKB_KEY_f,            cyclefill,    { 0 } },
 	{ 0,           XKB_KEY_s,            cycledash,    { 0 } },
-	{ 0,           XKB_KEY_b,            toggleelbow,  { 0 } },
+	{ 0,           XKB_KEY_b,            cycleroute,   { 0 } },
 	{ 0,           XKB_KEY_bracketleft,  strokewidth,  { .i = -1 } },
 	{ 0,           XKB_KEY_bracketright, strokewidth,  { .i = +1 } },
 	{ 0,           XKB_KEY_less,         fontsize,     { .i = -1 } },
@@ -145,7 +147,10 @@ static const char *help[][2] = {
 	{ "Esc",                     "finish writing, clear the selection, back to select" },
 	{ "Ctrl+arrows",             "flowchart: a connected box next to the selected one" },
 	{ "Alt+1 ... 8",             "ink colour (Shift+click a swatch: fill colour)" },
-	{ "f  s  b",                 "fill, dashes, right-angle arrows" },
+	{ "f  s  b",                 "fill, dashes, arrows: straight, curved, right angles" },
+	{ "arrow to a dot",          "it sticks there; to the middle: towards the centre" },
+	{ "drag a dot",              "of the selected shape: an arrow from it" },
+	{ "Alt while drawing an arrow", "it sticks to nothing" },
 	{ "[  ]   <  >",             "stroke width, text size" },
 	{ "g",                       "grid and snapping (hold Alt: no snapping)" },
 	{ "Shift while drawing",     "square, circle, lines at 15 degrees" },
