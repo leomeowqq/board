@@ -30,8 +30,10 @@ as it was.
    of a shape, it points at the centre. Or drag a dot of the selected
    shape. `Alt`: an arrow that sticks to nothing.
    Double click on an arrow: a label on it.
-4. `b` on selected arrows: straight, curved, right angles. `d`: a diamond
-   for conditions.
+4. `b` on selected arrows: straight, curved, right angles. Drag the filled
+   dot in the middle of a selected arrow to bend it, as in Freeform; drop
+   it back on the line and the arrow is straight again. `d`: a diamond for
+   conditions.
 5. `Ctrl+e`: PNG next to the file, `Ctrl+Shift+e`: SVG, `Ctrl+p`: PDF.
    If something is selected, only that is exported.
 
@@ -52,8 +54,9 @@ text title "Request" at 100,60 font 32
   `line END -> END`, where an end is a name, `NAME:DOT` or `X,Y`;
   `pen path X,Y X,Y ...`;
 - then in any order: `ink 0..7`, `fill 0..7` or `fill panel` (shapes),
-  `width 1..64`, `font 4..1000`, `dashed`, `dotted`, `elbow` or `curved`
-  (arrows, lines);
+  `width 1..64`, `font 4..1000`, `dashed`, `dotted`, `elbow` or `curved`,
+  `bend ALONG,ACROSS` (arrows, lines: the point a bent one goes through, in
+  lengths of the line between its ends);
 - dots: a rectangle has 16, clockwise from the top left corner (corner, a
   quarter, the middle, three quarters of each side); a diamond 8 and an
   ellipse 8, clockwise from the top; text 4, the middles of its sides;

@@ -150,6 +150,7 @@ static const char *help[][2] = {
 	{ "f  s  b",                 "fill, dashes, arrows: straight, curved, right angles" },
 	{ "arrow to a dot",          "it sticks there; to the middle: towards the centre" },
 	{ "drag a dot",              "of the selected shape: an arrow from it" },
+	{ "drag the middle of an arrow", "bend it; back onto the line: straight; b: forget the bend" },
 	{ "Alt while drawing an arrow", "it sticks to nothing" },
 	{ "[  ]   <  >",             "stroke width, text size" },
 	{ "g",                       "grid and snapping (hold Alt: no snapping)" },

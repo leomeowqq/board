@@ -122,6 +122,8 @@ typedef struct {
 	double fsize;
 	int a, b;           /* line/arrow ends stuck to these elements, 0 = free */
 	int pa, pb;         /* which dot of a and b (1.., see dots), 0 = towards the centre */
+	bool bent;          /* a curved arrow bent by hand: it goes through bendpt() */
+	double bt, bs;      /* that point, along and across the line between the ends, in its lengths */
 	double x, y, w, h;  /* shapes and text (text: measured) */
 	Pt *pt;             /* lines, arrows: 2 points; pen: many */
 	int npt, cap;
@@ -166,7 +168,7 @@ static bool pointer_in, space_held;
 static unsigned mods_now;
 
 static struct {
-	enum { D_NONE, D_PAN, D_CREATE, D_PEN, D_MOVE, D_RESIZE, D_ENDPOINT, D_BAND, D_ERASE } mode;
+	enum { D_NONE, D_PAN, D_CREATE, D_PEN, D_MOVE, D_RESIZE, D_ENDPOINT, D_BEND, D_BAND, D_ERASE } mode;
 	Pt start, anchor, applied;
 	double sx, sy;
 	int id, handle;
@@ -777,13 +779,44 @@ elbowroute(Pt a, Pt u, double ma, Pt b, Pt v, double mb, Pt *q)
 	return n;
 }
 
+/* the line a bend is measured from: between the dots the ends stick to
+ * (the centres, if they aim there) or the free ends */
+static void
+chord(const Elem *e, Pt *a, Pt *b)
+{
+	const Elem *A = byid(e->a), *B = byid(e->b);
+	*a = A ? dot(A, e->pa, NULL) : e->pt[0];
+	*b = B ? dot(B, e->pb, NULL) : e->pt[1];
+}
+
+/* the point a hand-bent arrow goes through; it moves and turns with the
+ * shapes, so the bend keeps its look */
+static Pt
+bendpt(const Elem *e)
+{
+	Pt a, b;
+	double dx, dy;
+	chord(e, &a, &b);
+	dx = b.x - a.x;
+	dy = b.y - a.y;
+	return P(a.x + dx * e->bt - dy * e->bs, a.y + dy * e->bt + dx * e->bs);
+}
+
 /* a curved arrow: a Bezier that leaves each shape straight out of it and
- * bends more the longer it is; c[0] and c[3] are the ends */
+ * bends more the longer it is; bent by hand, the curve through bendpt()
+ * (as in Freeform). c[0] and c[3] are the ends */
 static void
 curve(const Elem *e, Pt c[4])
 {
 	Pt u = endway(e, 0, &c[0]), v = endway(e, 1, &c[3]);
 	double k = MIN(dist(c[0], c[3]) * 0.45, 240);
+	if (e->bent) {
+		/* one control point m, so that the middle of the curve is at bendpt */
+		Pt t = bendpt(e), m = P(2 * t.x - (c[0].x + c[3].x) / 2, 2 * t.y - (c[0].y + c[3].y) / 2);
+		c[1] = P(c[0].x + (m.x - c[0].x) * 2 / 3, c[0].y + (m.y - c[0].y) * 2 / 3);
+		c[2] = P(c[3].x + (m.x - c[3].x) * 2 / 3, c[3].y + (m.y - c[3].y) * 2 / 3);
+		return;
+	}
 	c[1] = P(c[0].x + u.x * k, c[0].y + u.y * k);
 	c[2] = P(c[3].x + v.x * k, c[3].y + v.y * k);
 }
@@ -948,6 +981,8 @@ relayout_one(Elem *e)
 	/* an end towards the centre aims at the other end's dot, or centre */
 	ta = B ? dot(B, e->pb, NULL) : e->pt[1];
 	tb = A ? dot(A, e->pa, NULL) : e->pt[0];
+	if (e->bent && e->route == R_CURVE)
+		ta = tb = bendpt(e); /* a bent arrow leaves towards its bend */
 	if (A && e->pa) {
 		Pt d = dot(A, e->pa, &n);
 		e->pt[0] = P(d.x + n.x * arrow_gap, d.y + n.y * arrow_gap);
@@ -1260,6 +1295,8 @@ serialize(bool onlysel)
 			fputs(" elbow", f);
 		if (e->route == R_CURVE && isline(e->kind))
 			fputs(" curved", f);
+		if (e->route == R_CURVE && e->bent && isline(e->kind))
+			fprintf(f, " bend %.3f,%.3f", e->bt, e->bs);
 		if (e->kind == K_PEN) {
 			fputs(" path", f);
 			for (int j = 0; j < e->npt; j++) {
@@ -1283,7 +1320,7 @@ static bool
 isname(const char *s)
 {
 	static const char *words[] = {
-		"at", "size", "ink", "fill", "width", "font", "dashed", "dotted", "elbow", "curved", "path", "panel",
+		"at", "size", "ink", "fill", "width", "font", "dashed", "dotted", "elbow", "curved", "bend", "path", "panel",
 	};
 	if ((!g_unichar_isalpha(g_utf8_get_char(s)) && *s != '_') || strlen(s) > NAME_MAX_LEN)
 		return false;
@@ -1469,6 +1506,10 @@ readline2(char *p, int line)
 			e->route = R_ELBOW;
 		} else if (!strcmp(w, "curved") && isline(kind)) {
 			e->route = R_CURVE;
+		} else if (!strcmp(w, "bend") && isline(kind)) {
+			if (!pair(word(&p, &str), ',', -1e7, &e->bt, &e->bs))
+				return "expected: bend ALONG,ACROSS";
+			e->bent = true;
 		} else if (!strcmp(w, "path") && kind == K_PEN) {
 			Pt q;
 			while ((w = word(&p, &str))) {
@@ -2128,7 +2169,12 @@ static void
 handle_pos(const Elem *e, int h, double *x, double *y)
 {
 	Pt p;
-	if (h >= 10)
+	if (h == 12) {
+		/* the middle of the arrow: pull it to bend */
+		Pt q[LINEPTS];
+		int n = linepath(e, q);
+		p = n == 2 ? P((q[0].x + q[1].x) / 2, (q[0].y + q[1].y) / 2) : q[n / 2];
+	} else if (h >= 10)
 		p = e->pt[h - 10];
 	else
 		p = P(h == 1 || h == 2 ? e->x + e->w : e->x, h >= 2 ? e->y + e->h : e->y);
@@ -2148,7 +2194,8 @@ nhandles(const Elem *e, int list[4])
 	if (isline(e->kind)) {
 		list[0] = 10;
 		list[1] = 11;
-		return 2;
+		list[2] = 12; /* the bend, not on right-angle arrows */
+		return e->route == R_ELBOW ? 2 : 3;
 	}
 	return 0;
 }
@@ -2185,7 +2232,7 @@ drawselection(cairo_t *cr)
 		for (int k = 0; k < nh; k++) {
 			double x, y;
 			handle_pos(e, hl[k], &x, &y);
-			ink(cr, C_BG, 1);
+			ink(cr, hl[k] == 12 ? C_ACCENT : C_BG, 1); /* the bend handle is filled */
 			if (hl[k] >= 10)
 				cairo_arc(cr, x, y, hs / 2, 0, 2 * M_PI);
 			else
@@ -2545,8 +2592,10 @@ cycleroute(const Arg *arg)
 	r = e ? e->route : cur_route;
 	cur_route = r == R_STRAIGHT ? R_CURVE : r == R_CURVE ? R_ELBOW : R_STRAIGHT;
 	for (int i = 0; i < nels; i++)
-		if (els[i].sel && isline(els[i].kind))
+		if (els[i].sel && isline(els[i].kind)) {
 			els[i].route = cur_route;
+			els[i].bent = false; /* b also forgets a bend made by hand */
+		}
 	relayout();
 	notify("arrows: %s", names[cur_route]);
 	if (e)
@@ -3207,7 +3256,9 @@ press_left(uint32_t time)
 			e = firstsel();
 			drag.id = e->id;
 			drag.handle = h;
-			if (h >= 10) {
+			if (h == 12) {
+				drag.mode = D_BEND;
+			} else if (h >= 10) {
 				drag.mode = D_ENDPOINT;
 				if (h == 10)
 					e->a = e->pa = 0;
@@ -3396,6 +3447,26 @@ motion(void)
 		relayout_one(e);
 		drag.changed = true;
 		break;
+	case D_BEND: {
+		/* the curve goes through the pointer; a straight arrow becomes curved */
+		Pt a, b;
+		double dx, dy, l2;
+		if (!e)
+			break;
+		chord(e, &a, &b);
+		dx = b.x - a.x;
+		dy = b.y - a.y;
+		l2 = dx * dx + dy * dy;
+		if (l2 < 1)
+			break;
+		e->bt = ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2;
+		e->bs = ((p.y - a.y) * dx - (p.x - a.x) * dy) / l2;
+		e->bent = true;
+		e->route = R_CURVE;
+		relayout_one(e);
+		drag.changed = true;
+		break;
+	}
 	case D_PEN:
 		if (e && dist(p, e->pt[e->npt - 1]) * zoom > 1.5)
 			addpt(e, p);
@@ -3501,6 +3572,21 @@ release_left(void)
 			tool = T_SELECT;
 		break;
 	case D_PEN:
+		commit();
+		break;
+	case D_BEND:
+		if (!drag.changed || !e)
+			break;
+		{
+			/* dropped back on the straight line: a straight arrow, as in Freeform */
+			Pt a, b;
+			chord(e, &a, &b);
+			if (fabs(e->bs) * dist(a, b) * zoom < 6) {
+				e->bent = false;
+				e->route = R_STRAIGHT;
+			}
+		}
+		relayout();
 		commit();
 		break;
 	case D_MOVE:
