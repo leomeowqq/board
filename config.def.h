@@ -53,7 +53,7 @@ static const double arrow_head    = 12;
 static const double label_pad     = 10;
 static const double hit_px        = 6;    /* how near the pointer must be */
 static const double handle_px     = 8;
-static const int    keep_tool     = 0;    /* 0: back to select after drawing a shape */
+static const int    keep_tool     = 1;    /* 1: a tool stays until Esc or v (several boxes in a row) */
 static const int    undo_max      = 300;
 
 /* mods: CTRL, SHIFT, ALT. Shift that makes the key (? < > Z) is not a mod:
@@ -140,9 +140,9 @@ static const Key keys[] = {
 static const char *help[][2] = {
 	{ "v r o d a l p t e",       "select rect ellipse diamond arrow line pen text erase" },
 	{ "1 ... 9",                 "the same tools" },
-	{ "double click",            "write here, or edit the label under the pointer" },
+	{ "double click",            "write here, or edit the label under the pointer (r o d a l too)" },
 	{ "Enter",                   "edit the label of the selection" },
-	{ "Esc",                     "finish writing, clear the selection" },
+	{ "Esc",                     "finish writing, clear the selection, back to select" },
 	{ "Ctrl+arrows",             "flowchart: a connected box next to the selected one" },
 	{ "Alt+1 ... 8",             "ink colour (Shift+click a swatch: fill colour)" },
 	{ "f  s  b",                 "fill, dashes, right-angle arrows" },

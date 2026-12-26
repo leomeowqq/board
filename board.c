@@ -2083,6 +2083,7 @@ static void
 settool(const Arg *arg)
 {
 	tool = arg->i;
+	hover_bind = 0; /* the arrow tool's highlight */
 	if (tool != T_SELECT)
 		selnone();
 	redraw();
@@ -2255,8 +2256,10 @@ escape(const Arg *arg)
 		help_on = false;
 	else if (nsel())
 		selnone();
-	else
+	else {
 		tool = T_SELECT;
+		hover_bind = 0; /* the arrow tool's highlight */
+	}
 	redraw();
 }
 
@@ -2765,6 +2768,7 @@ press_left(uint32_t time)
 	           fabs(mx - last_click_x) < 5 && fabs(my - last_click_y) < 5;
 	int id, h;
 	Elem *e;
+	bool was_editing = edit_id != 0;
 
 	last_click_time = time;
 	last_click_valid = !dbl; /* a third click is not a second double click */
@@ -2803,6 +2807,14 @@ press_left(uint32_t time)
 	drag.sy = my;
 	drag.changed = false;
 	drag.applied = P(0, 0);
+
+	/* the tool stays (keep_tool), so a double click with r o d a l writes
+	 * in what is under the pointer: the box the first click made, an arrow */
+	if (dbl && tool != T_SELECT && tool != T_PEN && tool != T_ERASE && tool != T_TEXT &&
+	    (id = topmost(p, false, 0)) && byid(id)->kind != K_PEN) {
+		start_edit(id);
+		return;
+	}
 
 	switch (tool) {
 	case T_SELECT:
@@ -2862,8 +2874,9 @@ press_left(uint32_t time)
 		id = topmost(p, true, 0);
 		e = newelem(tool == T_ARROW ? K_ARROW : K_LINE);
 		e->a = id;
-		addpt(e, id ? p : snap(p));
-		addpt(e, id ? p : snap(p));
+		/* no grid for arrow and line ends: 20 px jumps made them feel stuck */
+		addpt(e, p);
+		addpt(e, p);
 		drag.id = e->id;
 		drag.mode = D_CREATE;
 		break;
@@ -2876,6 +2889,9 @@ press_left(uint32_t time)
 		drag.mode = D_PEN;
 		break;
 	case T_TEXT:
+		/* the tool stays: a click away from the text only finishes it */
+		if (was_editing)
+			break;
 		selnone();
 		id = topmost(p, false, 0);
 		if (id && byid(id)->kind != K_PEN)
@@ -2908,6 +2924,15 @@ motion(void)
 
 	switch (drag.mode) {
 	case D_NONE:
+		/* arrow and line tools: light up the shape the arrow will start from */
+		id = 0;
+		if ((tool == T_ARROW || tool == T_LINE) && !space_held &&
+		    !in_rect(mx, my, tbpanel.x, tbpanel.y, tbpanel.w, tbpanel.h))
+			id = topmost(p, true, 0);
+		if (id != hover_bind) {
+			hover_bind = id;
+			redraw();
+		}
 		update_cursor();
 		return;
 	case D_PAN:
@@ -2934,7 +2959,7 @@ motion(void)
 			id = topmost(p, true, e->a);
 			e->b = id;
 			hover_bind = id;
-			e->pt[1] = (mods_now & SHIFT) ? angle_snap(e->pt[0], p) : id ? p : snap(p);
+			e->pt[1] = (mods_now & SHIFT) ? angle_snap(e->pt[0], p) : p; /* no grid, as at the start */
 			relayout_one(e);
 		}
 		break;
@@ -2943,12 +2968,13 @@ motion(void)
 			break;
 		id = topmost(p, true, drag.handle == 10 ? e->b : e->a);
 		hover_bind = id;
+		/* no grid, as when drawing */
 		if (drag.handle == 10) {
 			e->a = id;
-			e->pt[0] = id ? p : snap(p);
+			e->pt[0] = p;
 		} else {
 			e->b = id;
-			e->pt[1] = id ? p : snap(p);
+			e->pt[1] = p;
 		}
 		relayout_one(e);
 		drag.changed = true;
@@ -3523,6 +3549,9 @@ ptr_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s)
 	(void)serial;
 	(void)s;
 	pointer_in = false;
+	if (drag.mode == D_NONE)
+		hover_bind = 0; /* the arrow tool's highlight */
+	redraw();
 }
 
 static void

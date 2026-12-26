@@ -20,7 +20,8 @@ as it was.
 
 ## A flowchart in a minute
 
-1. `r`, click: a box. Type the label, `Esc`.
+1. `r`, click: a box, click again: one more (a tool stays until `Esc`
+   or `v`). Double click: a box with its label. `Esc` when done.
 2. `Ctrl+→` (`↓ ← ↑`): the next box with an arrow from the previous one.
    Type its label, or keep pressing `Ctrl+arrows` for more boxes.
 3. `a` and drag from one shape to another: the arrow sticks to both.
