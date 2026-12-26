@@ -30,7 +30,7 @@ xdg-activation-client-protocol.h:
 xdg-activation-protocol.c:
 	$(WAYLAND_SCANNER) private-code $(XACT) $@
 
-board: board.c config.h $(GEN)
+board: board.c arrows.h config.h $(GEN)
 	$(CC) $(CFLAGS) -o $@ board.c $(filter %.c,$(GEN)) $(LDFLAGS) $(LDLIBS)
 
 install: board

@@ -577,6 +577,9 @@ selnone(void)
 
 static Elem *byid(int id);
 static Pt center(const Elem *e);
+#define BOARD_PT
+#include "arrows.h"
+static bool newroute(const Elem *e, Route *r);
 
 static Pt
 unit(Pt v)
@@ -810,6 +813,12 @@ curve(const Elem *e, Pt c[4])
 {
 	Pt u = endway(e, 0, &c[0]), v = endway(e, 1, &c[3]);
 	double k = MIN(dist(c[0], c[3]) * 0.45, 240);
+	Route r;
+	if (!e->bent && newroute(e, &r) && r.kind != ELBOW) {
+		for (int i = 0; i < 4; i++)
+			c[i] = r.kind == CURVED ? r.p[i] : lerp(r.p[0], r.p[1], i / 3.0);
+		return;
+	}
 	if (e->bent) {
 		/* one control point m, so that the middle of the curve is at bendpt */
 		Pt t = bendpt(e), m = P(2 * t.x - (c[0].x + c[3].x) / 2, 2 * t.y - (c[0].y + c[3].y) / 2);
@@ -827,7 +836,12 @@ linepath(const Elem *e, Pt *q)
 {
 	Pt a, b, u, v, c[4];
 	const Elem *A = byid(e->a), *B = byid(e->b);
+	Route r;
 
+	if (newroute(e, &r)) {
+		memcpy(q, r.f, r.nf * sizeof *q);
+		return r.nf;
+	}
 	if (e->route == R_CURVE) {
 		curve(e, c);
 		for (int i = 0; i < LINEPTS; i++) {
@@ -978,6 +992,14 @@ relayout_one(Elem *e)
 		e->pa = 0; /* a dot of nothing */
 	if (!B)
 		e->pb = 0;
+	{
+		Route r;
+		if (newroute(e, &r)) {
+			e->pt[0] = r.f[0];
+			e->pt[1] = r.f[r.nf - 1];
+			return;
+		}
+	}
 	/* an end towards the centre aims at the other end's dot, or centre */
 	ta = B ? dot(B, e->pb, NULL) : e->pt[1];
 	tb = A ? dot(A, e->pa, NULL) : e->pt[0];
@@ -995,6 +1017,49 @@ relayout_one(Elem *e)
 	} else if (B) {
 		e->pt[1] = e->route == R_ELBOW ? sidept(B, tb, arrow_gap) : edgept(B, tb, arrow_gap);
 	}
+}
+
+/* The path from arrows.h. false: free lines and arrows bent by hand, which
+ * keep the code they have. */
+static bool
+newroute(const Elem *e, Route *r)
+{
+	static const int kinds[] = { [R_STRAIGHT] = STRAIGHT, [R_ELBOW] = ELBOW, [R_CURVE] = CURVED };
+	static Box *bx;
+	static int cap;
+	int n = 0, k = 0, twins = 0;
+	End end[2] = { { .at = AUTO, .p = e->pt[0] }, { .at = AUTO, .p = e->pt[1] } };
+
+	if ((!e->a && !e->b) || (e->bent && e->route == R_CURVE))
+		return false;
+	if (cap < nels)
+		bx = xrealloc(bx, (cap = nels + 64) * sizeof *bx);
+	for (int i = 0; i < nels; i++) {
+		const Elem *s = &els[i];
+		if (isline(s->kind) && e->a && e->b && !e->pa && !e->pb && !s->pa && !s->pb &&
+		    ((s->a == e->a && s->b == e->b) || (s->a == e->b && s->b == e->a))) {
+			if (s == e)
+				k = twins;
+			twins++;
+		}
+		if (!bindable(s))
+			continue;
+		bx[n] = (Box){ s->kind == K_ELLIPSE ? SH_ELLIPSE : s->kind == K_DIAMOND ? SH_DIAMOND : SH_RECT, s->x, s->y, s->w, s->h };
+		for (int j = 0; j < 2; j++)
+			if (s->id == (j ? e->b : e->a)) {
+				int d = j ? e->pb : e->pa;
+				end[j].box = &bx[n];
+				if (d) { /* a dot is a POINT */
+					Pt p = dot(s, d, NULL);
+					end[j].at = POINT;
+					end[j].u = (p.x - s->x) / MAX(s->w, 1);
+					end[j].v = (p.y - s->y) / MAX(s->h, 1);
+				}
+			}
+		n++;
+	}
+	route(&end[0], &end[1], kinds[e->route], 0, twins > 1 ? (k - (twins - 1) / 2.0) * 28 : 0, bx, n, r);
+	return true;
 }
 
 static void
@@ -2066,6 +2131,7 @@ drawelem(cairo_t *cr, const Elem *e)
 {
 	int c = C_INK0 + e->stroke, n;
 	Pt q[LINEPTS];
+	Route rt;
 
 	cairo_save(cr);
 	cairo_set_line_width(cr, e->width);
@@ -2092,7 +2158,7 @@ drawelem(cairo_t *cr, const Elem *e)
 		n = linepath(e, q);
 		ink(cr, c, 1);
 		cairo_new_path(cr);
-		if (e->route == R_CURVE) {
+		if (e->route == R_CURVE && !(newroute(e, &rt) && rt.kind == ELBOW)) {
 			/* the real curve; q, its points, give the head its way */
 			Pt k[4];
 			curve(e, k);
